@@ -9,6 +9,7 @@ import inspect
 import json
 import os
 import re
+from codecs import getincrementaldecoder
 from copy import copy
 from functools import lru_cache
 from itertools import islice
@@ -17,6 +18,7 @@ from types import ModuleType
 from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple, get_args, get_origin
 
 import oci
+from oci._vendor.requests import Response as SDKStreamResponse
 from oracle_mcp_common import IDCSHttpAuth, build_auth_context, build_idcs_http_auth
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
@@ -55,6 +57,7 @@ known_paginated: set = {"get_rr_set"}
 _MODEL_SUFFIXES = ("_details", "_config", "_configuration", "_source_details")
 _DEFAULT_SUMMARY_ITEMS = 5
 _DEFAULT_MODEL_FIELDS = 20
+_MAX_STREAM_BYTES = 16 * 1024
 _SEARCH_QUERY_STOPWORDS = {
     "a",
     "an",
@@ -900,6 +903,27 @@ def _serialize_oci_data(data: Any) -> Any:
     return ensure_jsonable(converted)
 
 
+def _read_stream_preview(stream: SDKStreamResponse) -> tuple[dict[str, str | None], bool]:
+    preview = bytearray()
+    with stream:
+        for chunk in stream.iter_content(chunk_size=min(4096, _MAX_STREAM_BYTES + 1)):
+            # Keep one extra byte to distinguish truncation from an exact fit.
+            remaining = _MAX_STREAM_BYTES + 1 - len(preview)
+            preview.extend(chunk[:remaining])
+            if len(preview) > _MAX_STREAM_BYTES:
+                break
+
+    truncated = len(preview) > _MAX_STREAM_BYTES
+    try:
+        # A truncated prefix can end inside a UTF-8 character.
+        text = getincrementaldecoder("utf-8")().decode(preview[:_MAX_STREAM_BYTES], final=not truncated)
+    except UnicodeDecodeError:
+        raise ValueError("OCI SDK stream does not contain a UTF-8 text preview.") from None
+    if "\x00" in text:
+        raise ValueError("OCI SDK stream does not contain a UTF-8 text preview.")
+    return {"text": text, "content_type": stream.headers.get("Content-Type")}, truncated
+
+
 class FieldProjectionError(ValueError):
     def __init__(self, message: str, requested_fields: List[str], available_fields: List[str]):
         super().__init__(message)
@@ -1350,7 +1374,12 @@ def invoke_oci_api(
         if pagination_metadata.pop("collection_paginated", True) is False:
             uses_pagination = False
 
-        serialized_data = _serialize_oci_data(data)
+        # OCI SDK byte streams use its vendored requests.Response.
+        if isinstance(data, SDKStreamResponse):
+            serialized_data, stream_truncated = _read_stream_preview(data)
+            has_more_results = has_more_results or stream_truncated
+        else:
+            serialized_data = _serialize_oci_data(data)
         projected_data, matched_fields, unmatched_fields, available_fields = _project_top_level_fields(
             serialized_data, normalized_fields
         )

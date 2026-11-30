@@ -40,10 +40,114 @@ FastMCP 4.2.2 dynamically registers MCP OAuth clients as public clients. Clients
 | get_bucket_details | Get details for a specific object storage bucket |
 | list_objects | List objects in a given object storage bucket |
 | list_object_versions | List object versions in a given object storage bucket |
-| get_object | Get a specific object from an object storage bucket |
+| get_object | Return bounded object content and metadata directly to the client |
 | upload_object | Upload an object to an object storage bucket |
 
 ⚠️ **NOTE**: `stdio` uses the configured OCI CLI profile. HTTP uses the authenticated OCI IAM user and does not use the local OCI CLI profile for request authentication.
+
+### `get_object` response and limits
+
+`get_object` accepts `bucket_name`, `compartment_id`, `object_name`, and the optional
+`version_id`. It resolves the namespace automatically and returns content and
+metadata directly to STDIO and HTTP clients as `ObjectContent`. This replaces the
+`ObjectSummary` return type. `list_objects` continues to return summaries.
+
+#### Response schema
+
+| Field | Meaning |
+| --- | --- |
+| `namespace`, `bucket_name`, `name` | Namespace, bucket, and object name. |
+| `size` | Actual object bytes read, before text or base64 conversion. |
+| `content` | Complete object content, represented according to `encoding`. |
+| `encoding` | `"utf-8"` or `"base64"`. |
+| `etag` | Entity tag. |
+| `md5` | Base64 `Content-MD5` header. |
+| `time_modified` | `Last-Modified` timestamp as an ISO 8601 datetime. |
+| `storage_tier`, `version_id` | Service-provided storage tier and version ID. |
+| `content_type`, `content_encoding` | Original HTTP `Content-Type` and `Content-Encoding` headers. |
+| `metadata` | `opc-meta-*` headers, with lowercase keys and the prefix removed; `{}` if absent. |
+
+The first six fields are required. Unavailable service metadata is `null`.
+
+For example, a five-byte text object produces:
+
+```json
+{
+  "namespace": "example_namespace",
+  "bucket_name": "example-bucket",
+  "name": "hello.txt",
+  "size": 5,
+  "content": "hello",
+  "encoding": "utf-8",
+  "etag": "example-etag",
+  "md5": null,
+  "time_modified": "2026-11-17T14:09:37Z",
+  "storage_tier": null,
+  "version_id": "example-version",
+  "content_type": "text/plain; charset=utf-8",
+  "content_encoding": null,
+  "metadata": {}
+}
+```
+
+#### Content encoding
+
+- Text media types (`text/*`, `application/json`, `application/xml`, and types ending
+  in `+json` or `+xml`) are decoded strictly when the charset is UTF-8 or ASCII.
+  An omitted charset defaults to UTF-8. The result uses `encoding: "utf-8"`.
+- Binary or unknown media types, missing `Content-Type`, unsupported charsets, and
+  invalid text use lossless `encoding: "base64"`.
+- A non-identity HTTP `Content-Encoding`, such as `gzip`, also produces base64 of
+  the original bytes, without decompression.
+- Empty objects return `size: 0` and `content: ""`, with `encoding` selected by the
+  same rules.
+
+#### Object-body limit
+
+`OCI_MCP_MAX_GET_OBJECT_BYTES` sets the object-body limit in bytes. It defaults to
+1 MiB (1,048,576 bytes) and must be a positive integer. For a 5 MiB limit:
+
+```sh
+OCI_MCP_MAX_GET_OBJECT_BYTES=5242880 uvx oracle.oci-object-storage-mcp-server
+```
+
+Set this in the MCP client's server `env` configuration or the service environment,
+then restart the server. It applies to STDIO and HTTP. Empty, non-integer, zero,
+or negative values prevent startup.
+
+The limit counts bytes read from the stream, including compressed bytes, without
+trusting `Content-Length`. Oversized objects return an error without partial
+content. The stream closes on success and failure. Base64, JSON escaping, and
+metadata increase the response size; the object-body limit is not a message-size
+or model-token limit.
+
+#### HTTP client response limits
+
+HTTP clients can impose a separate response limit. FastMCP 4.2.2's
+`StreamableHttpTransport` defaults to 1 MiB per Server-Sent Event (SSE). With this
+server's default HTTP configuration, protocol `2025-11-25` uses SSE responses.
+The result includes content in both `content` and `structuredContent`, so a
+600 KiB text object or 400 KiB binary object exceeds that default client limit.
+
+Configure the client's event limit separately. For a Python FastMCP client:
+
+```python
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+
+transport = StreamableHttpTransport(
+    "https://mcp.example.com/mcp",
+    auth="oauth",
+    max_sse_event_size=3 * 1024 * 1024,
+)
+client = Client(transport)
+```
+
+The 3 MiB value fits the examples above; choose a value that accounts for your
+objects' encoding, JSON escaping, and metadata. Other clients have their own
+settings. Increasing the server's body limit does not raise the client's limit.
+STDIO and JSON responses do not use SSE; client response and context limits still
+apply.
 
 ## Third-Party APIs
 

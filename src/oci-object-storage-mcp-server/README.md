@@ -106,11 +106,13 @@ For example, a five-byte text object produces:
 
 #### Content integrity
 
-When OCI provides `Content-MD5`, `get_object` verifies it against the raw bytes
-before decoding or base64 conversion. A mismatch returns an error without content.
+`get_object` verifies `Content-MD5` when provided. If MD5 is absent, it verifies
+the base64 `opc-content-crc32c` checksum, which covers the complete object,
+including multipart objects. Verification uses raw bytes before decoding or
+base64 conversion. A checksum mismatch returns an error without content.
 
-Without `Content-MD5`, including for multipart objects, completeness relies on the
-SDK's HTTP framing. An incorrectly short `Content-Length` can appear to be a
+When neither supported full-object checksum is available, completeness relies on
+the SDK's HTTP framing. An incorrectly short `Content-Length` can appear to be a
 complete stream; the tool cannot independently detect this. `size` reports bytes
 actually read. `ETag` and `opc-multipart-md5` are not used as full-object checksums.
 

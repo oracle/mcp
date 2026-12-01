@@ -10,6 +10,7 @@ license = "UPL-1.0"
 license-files = ["LICENSE.txt"]
 requires-python = ">=3.13"
 dependencies = [
+    "crc32c==2.8.0",
     "fastmcp==4.2.2",
     "oci==2.185.1",
 ]

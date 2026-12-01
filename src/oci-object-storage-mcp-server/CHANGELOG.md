@@ -27,6 +27,8 @@
   ([#563](https://github.com/oracle/mcp/issues/563))
 - `get_object` verifies `Content-MD5` when provided and rejects mismatched bodies,
   including streams ended early by incorrect HTTP framing.
+- When `Content-MD5` is absent, `get_object` verifies the full-object
+  `opc-content-crc32c` checksum, including for multipart objects.
 
 ## 2.0.3
 

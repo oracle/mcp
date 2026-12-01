@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Annotated, List
 
 import oci
+from crc32c import crc32c
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.oci import OCIProvider
@@ -267,7 +268,8 @@ def list_object_versions(
     description=(
         "Get object content and metadata directly. Returns UTF-8 text or lossless base64; "
         f"streams exceeding {_MAX_GET_OBJECT_BYTES} bytes are rejected without returning partial content. "
-        "Verifies Content-MD5 when present; otherwise completeness relies on HTTP framing."
+        "Verifies Content-MD5 or, when absent, opc-content-crc32c. "
+        "Without either checksum, completeness relies on HTTP framing."
     )
 )
 def get_object(
@@ -306,10 +308,15 @@ def get_object(
 
         headers = {key.lower(): value for key, value in response.headers.items()}
         expected_md5 = headers.get("content-md5")
+        expected_crc32c = headers.get("opc-content-crc32c")
         if expected_md5 is not None:
             actual_md5 = b64encode(md5(data, usedforsecurity=False).digest()).decode("ascii")
             if actual_md5 != expected_md5:
                 raise ToolError("Object Content-MD5 checksum mismatch; no content was returned.")
+        elif expected_crc32c is not None:
+            actual_crc32c = b64encode(crc32c(data).to_bytes(4, "big")).decode("ascii")
+            if actual_crc32c != expected_crc32c:
+                raise ToolError("Object opc-content-crc32c checksum mismatch; no content was returned.")
 
         return map_object_content(namespace_name, bucket_name, object_name, bytes(data), headers)
 

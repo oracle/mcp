@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import httpx2
 import oci
 import pytest
+from crc32c import crc32c
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
@@ -246,14 +247,20 @@ async def test_get_object_content_is_lossless(sdk_response, payload, content_typ
 
 
 @pytest.mark.asyncio
-async def test_get_object_preserves_compressed_bytes(sdk_response):
+@pytest.mark.parametrize("checksum_header", ["content-md5", "opc-content-crc32c"])
+async def test_get_object_preserves_compressed_bytes(sdk_response, checksum_header):
     payload = compress(b"a" * 100_000, mtime=0)
+    checksum = (
+        md5(payload, usedforsecurity=False).digest()
+        if checksum_header == "content-md5"
+        else crc32c(payload).to_bytes(4, "big")
+    )
     object_response, _ = sdk_response(
         payload,
         {
             "content-type": "text/plain",
             "content-encoding": "gzip",
-            "content-md5": b64encode(md5(payload, usedforsecurity=False).digest()).decode("ascii"),
+            checksum_header: b64encode(checksum).decode("ascii"),
         },
     )
     reader = MagicMock(wraps=object_response.raw.read)
@@ -345,9 +352,17 @@ async def test_get_object_verifies_checksum_with_http_framing(sdk_response, payl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_content_length", [False, True])
-async def test_get_object_rejects_oversize_with_http_framing(sdk_response, has_content_length):
+@pytest.mark.parametrize("checksum_header", ["Content-MD5", "opc-content-crc32c"])
+async def test_get_object_rejects_oversize_with_http_framing(
+    sdk_response, has_content_length, checksum_header
+):
     payload = b"a" * (server._MAX_GET_OBJECT_BYTES + 1)
-    headers = {"Content-MD5": b64encode(md5(payload, usedforsecurity=False).digest()).decode("ascii")}
+    checksum = (
+        md5(payload, usedforsecurity=False).digest()
+        if checksum_header == "Content-MD5"
+        else crc32c(payload).to_bytes(4, "big")
+    )
+    headers = {checksum_header: b64encode(checksum).decode("ascii")}
     if has_content_length:
         headers["Content-Length"] = str(len(payload))
     object_response, _ = sdk_response(payload, headers, http_framing=True)
@@ -386,12 +401,107 @@ async def test_get_object_rejects_underreported_http_body_with_checksum(sdk_resp
 @pytest.mark.parametrize("checksum", ["", "invalid", "1B2M2Y8AsgTpgAmY7PhCfg=="])
 async def test_get_object_rejects_invalid_checksum_with_http_framing(sdk_response, checksum):
     object_response, _ = sdk_response(
-        headers={"Content-Length": "5", "Content-MD5": checksum}, http_framing=True
+        headers={
+            "Content-Length": "5",
+            "Content-MD5": checksum,
+            "opc-content-crc32c": "mnG7TA==",
+        },
+        http_framing=True,
     )
 
     with pytest.raises(ToolError, match="Content-MD5 checksum mismatch; no content was returned"):
         await _get_object()
 
+    object_response.close.assert_called_once_with()
+    assert object_response.raw.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload,checksum,content_type",
+    [
+        (b"123456789", "4waSgw==", "text/plain"),
+        (b"", "AAAAAA==", "text/plain"),
+        (bytes(32), "ipE2qg==", "application/octet-stream"),
+        (bytes(range(32)), "Rt15Tg==", "application/octet-stream"),
+    ],
+)
+async def test_get_object_verifies_crc32c_without_md5(
+    sdk_response, monkeypatch, payload, checksum, content_type
+):
+    # Known CRC32C vectors catch incorrect polynomial or byte-order conversions.
+    monkeypatch.setattr(server, "_GET_OBJECT_CHUNK_BYTES", 2)
+    object_response, _ = sdk_response(
+        payload,
+        {
+            "Content-Type": content_type,
+            "Content-Length": str(len(payload)),
+            "OpC-CoNtEnT-CrC32c": checksum,
+        },
+        http_framing=True,
+    )
+
+    result = (await _get_object()).structured_content
+
+    restored = (
+        result["content"].encode("utf-8")
+        if result["encoding"] == "utf-8"
+        else b64decode(result["content"], validate=True)
+    )
+    assert restored == payload
+    assert result["size"] == len(payload)
+    assert result["md5"] is None
+    object_response.close.assert_called_once_with()
+    assert object_response.raw.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content_length", ["0", "5"])
+async def test_get_object_rejects_underreported_http_body_with_crc32c(sdk_response, content_length):
+    object_response, _ = sdk_response(
+        b"123456789",
+        {"Content-Length": content_length, "opc-content-crc32c": "4waSgw=="},
+        http_framing=True,
+    )
+
+    with pytest.raises(ToolError, match="opc-content-crc32c checksum mismatch; no content was returned"):
+        await _get_object()
+
+    assert object_response.raw.tell() == int(content_length)
+    object_response.close.assert_called_once_with()
+    assert object_response.raw.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checksum", ["", "invalid", "AAAAAA=="])
+async def test_get_object_rejects_invalid_crc32c_without_md5(sdk_response, checksum):
+    object_response, _ = sdk_response(
+        headers={"Content-Length": "5", "opc-content-crc32c": checksum}, http_framing=True
+    )
+
+    with pytest.raises(ToolError, match="opc-content-crc32c checksum mismatch; no content was returned"):
+        await _get_object()
+
+    object_response.close.assert_called_once_with()
+    assert object_response.raw.closed
+
+
+@pytest.mark.asyncio
+async def test_get_object_prefers_md5_when_both_checksums_are_present(sdk_response):
+    object_response, _ = sdk_response(
+        headers={
+            "Content-Type": "text/plain",
+            "Content-Length": "5",
+            "Content-MD5": "XUFAKrxLKna5cZ2REBfFkg==",
+            "opc-content-crc32c": "AAAAAA==",
+        },
+        http_framing=True,
+    )
+
+    result = (await _get_object()).structured_content
+
+    assert result["content"] == "hello"
+    assert result["md5"] == "XUFAKrxLKna5cZ2REBfFkg=="
     object_response.close.assert_called_once_with()
     assert object_response.raw.closed
 

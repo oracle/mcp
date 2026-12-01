@@ -345,7 +345,11 @@ def search_logs(
         ge=1,
         le=50,
     ),
-    page: Optional[str] = Field(None, description="The next page token for the search_logs API call. "),
+    page: Optional[str] = Field(
+        None,
+        description="The next_page token from a previous search_logs result. "
+        "Keep time_start, time_end and search_query the same when passing it.",
+    ),
 ) -> SearchResponse:
     try:
         client = get_logging_search_client()
@@ -367,7 +371,7 @@ def search_logs(
         data: oci.loggingsearch.models.SearchResponse = response.data
         logger.info("Found Search Response")
 
-        search_response = map_search_response(data)
+        search_response = map_search_response(data, next_page=response.next_page)
 
         # Serialize to JSON and check length to better estimate size
         MAX_RESPONSE_SIZE_IN_BYTES = 50000

@@ -465,6 +465,11 @@ class SearchResponse(BaseModel):
     results: Optional[List[SearchResult]] = Field(None, description="List of search results")
     fields: Optional[List[FieldInfo]] = Field(None, description="List of log field schema information.")
     summary: Optional[SearchResultSummary] = Field(None, description="Summary of results.")
+    next_page: Optional[str] = Field(
+        None,
+        description="Token for the next page of results. Pass it as page to search_logs to continue. "
+        "None when there are no more results.",
+    )
 
 
 def map_field_info(fi) -> FieldInfo | None:
@@ -493,6 +498,7 @@ def map_search_result_summary(srs) -> SearchResultSummary | None:
 
 def map_search_response(
     sr: oci.loggingsearch.models.SearchResponse,
+    next_page: Optional[str] = None,
 ) -> SearchResponse | None:
     if not sr:
         return None
@@ -500,6 +506,7 @@ def map_search_response(
         results=[map_search_result(r) for r in getattr(sr, "results", None) or []],
         fields=[map_field_info(f) for f in getattr(sr, "fields", None) or []],
         summary=map_search_result_summary(getattr(sr, "summary", None)),
+        next_page=next_page,
     )
 
 

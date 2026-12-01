@@ -9,6 +9,7 @@
 ### Fixed
 
 - Added the package-derived OCI SDK user agent to Logging Management and Log Search clients in stdio mode.
+- `search_logs` now returns the next page token as `next_page` in its response. Pass it back as `page` to fetch the following page; it is `null` on the last page.
 ## 2.0.4
 
 ### Fixed

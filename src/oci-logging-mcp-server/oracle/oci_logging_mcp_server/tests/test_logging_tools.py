@@ -501,6 +501,7 @@ class TestLoggingTools:
             fields=[],
             summary=[],
         )
+        mock_get_response.next_page = None
         mock_client.search_logs.return_value = mock_get_response
 
         async with Client(mcp) as client:
@@ -515,6 +516,7 @@ class TestLoggingTools:
             result = call_tool_result.structured_content
 
             assert result["results"][0]["data"]["event"] == "testEvent"
+            assert result["next_page"] is None
 
     @pytest.mark.asyncio
     @patch("oracle.oci_logging_mcp_server.server.map_search_response")
@@ -530,12 +532,13 @@ class TestLoggingTools:
 
         resp = create_autospec(oci.response.Response)
         resp.data = object()  # not used by our patched map
+        resp.next_page = None
         mock_client.search_logs.return_value = resp
 
         mock_map.return_value = DummySearchResponse()
 
         async with Client(mcp) as client:
-            with pytest.raises(ToolError):
+            with pytest.raises(ToolError, match="too large"):
                 await client.call_tool(
                     "search_logs",
                     {

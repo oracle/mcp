@@ -10,7 +10,7 @@ authors = [
     {name = "Oracle MCP", email = "237432095+oracle-mcp@users.noreply.github.com"},
 ]
 dependencies = [
-    "fastmcp==4.2.2",
+    "fastmcp==4.2.6",
     "oci==2.185.1",
     "oracle-mcp-common>=0.3.0,<0.4.0",
     "pydantic>=2.13.4,<3",

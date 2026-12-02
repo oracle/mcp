@@ -7,7 +7,7 @@ https://oss.oracle.com/licenses/upl.
 import time
 
 from behave import given, then, when
-from codex_runner import parse_events, run_process
+from codex_runner import discover_mcp_catalog, parse_events, run_process
 
 
 @given("the mock OCI services are running")
@@ -49,9 +49,8 @@ def step_impl_prompt(context, prompt):
         assert context.result.calls, "Operation scenario completed without a successful MCP call"
 
 
-@then("the response should contain a list of tools available")
-def step_impl_tools_available(context):
-    # Inventory scenarios need a live required catalog and names, not a fabricated tool call.
-    content = context.result.text.replace("-", "_")
-    for server in context.mcp_servers:
-        assert server.replace("-", "_") in content, f"{server} is missing from tools"
+@then("Codex should discover tools from every configured MCP server")
+def step_impl_discover_catalog(context):
+    catalog = discover_mcp_catalog(context.codex, timeout=context.codex_timeout)
+    for server, count in catalog.items():
+        print(f"Discovered tools from {server} ({count})")

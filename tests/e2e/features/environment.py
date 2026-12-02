@@ -14,11 +14,12 @@ import socket
 
 from codex_runner import (
     isolated_session,
+    load_hosts,
     prepare_environments,
+    resolve_scenario_hosts,
     run_process,
     stop_process_group,
     termination_cleanup,
-    translate_hosts,
 )
 
 import requests
@@ -64,6 +65,8 @@ def before_all(context):
     context.add_cleanup(termination.__exit__, None, None, None)
 
     try:
+        context.host_directory, context.hosts = load_hosts(config["MCP_HOST_FILE"])
+        context.prepared_projects = set()
         base_dir = os.path.dirname(__file__)
         mock_server_path = os.path.join(base_dir, "mocks", "mock_oci_server.py")
         proxy_shim_path = os.path.join(base_dir, "mocks", "proxy_shim.py")
@@ -78,6 +81,7 @@ def before_all(context):
                 probe.bind(("127.0.0.1", 0))
                 ports.append(probe.getsockname()[1])
         mock_port, proxy_port = ports
+        context.mock_url = f"http://127.0.0.1:{mock_port}"
         context.proxy_url = f"http://127.0.0.1:{proxy_port}"
         mock_env = {key: os.environ[key] for key in ("PATH", "LANG") if key in os.environ}
         mock_env.update(HOME=context.temp_dir.name, TMPDIR=context.temp_dir.name)
@@ -117,17 +121,14 @@ security_token_file={token_path}
 """
             )
 
-        translate_hosts(config["MCP_HOST_FILE"], config_path, context.temp_dir.name, context.proxy_url)
-        prepare_environments(config["MCP_HOST_FILE"])
-
-        print(f"Starting Mock OCI Server on http://127.0.0.1:{mock_port}...")
+        print(f"Starting Mock OCI Server on {context.mock_url}...")
         context.mock_proc = subprocess.Popen(
             [sys.executable, mock_server_path],
             env=mock_env,
             start_new_session=True,
         )
 
-        wait_for_health_check(context.mock_proc, f"http://127.0.0.1:{mock_port}", "Mock OCI Server")
+        wait_for_health_check(context.mock_proc, context.mock_url, "Mock OCI Server")
 
         # Prepare Proxy Shim's env
         shim_env = mock_env.copy()
@@ -149,19 +150,25 @@ security_token_file={token_path}
 
 
 def before_scenario(context, scenario):
+    hosts = resolve_scenario_hosts(context.hosts, scenario.effective_tags, scenario.name)
+    catalog_only = "mcp-catalog" in scenario.effective_tags
     manager = isolated_session(
-        config["MCP_HOST_FILE"],
+        context.host_directory,
+        hosts,
         context.mock_config,
         config["MODEL"],
         context.proxy_url,
+        mock_url=context.mock_url,
+        catalog_only=catalog_only,
     )
     session = manager.__enter__()
     context.add_cleanup(manager.__exit__, None, None, None)
+    prepare_environments(context.host_directory, hosts, context.prepared_projects)
     context.codex = session
-    context.mcp_servers = list(session.servers)
     context.inventory_only = "tools available" in scenario.name.lower()
     version = run_process([session.command[0], "--version"], "", session.env, session.cwd, timeout=10)
-    print(f"Runtime: {version.strip()}; model: {config['MODEL']}")
+    mode = "app-server discovery" if catalog_only else f"model: {config['MODEL']}"
+    print(f"Runtime: {version.strip()}; {mode}; MCP servers: {', '.join(session.servers)}")
     context.codex_timeout = config["TIMEOUT"]
     context.system_prompt = _system_prompt + (
         " Use only the configured MCP tools and mock OCI data. Do not use shell, web, or fixture files."

@@ -3,6 +3,7 @@
 # https://oss.oracle.com/licenses/upl.
 
 
+@mcp.oracle-oci-usage-mcp-server
 Feature: OCI Usage MCP Server
   Scenario: List the usage tools available in the agent
     Given the mock OCI services are running

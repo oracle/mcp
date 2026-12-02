@@ -5,6 +5,7 @@ https://oss.oracle.com/licenses/upl.
 """
 
 from behave import then
+from codex_runner import result_strings
 
 
 @then("the response should contain a list of compute tools available")
@@ -26,8 +27,10 @@ def step_impl_compute_tools_available(context):
 
 @then("the response should contain a list of running instances")
 def step_impl_list_instances(context):
-    context.result.require_call("list_instances")
     result = context.result
+    call = result.require_call("list_instances")
+    assert call["server"] == "oracle-oci-compute-mcp-server", "list_instances must come from the Compute server"
+    assert "ocid1.instance.oc1..mock-uuid-1" in result_strings(call["result"]), "Expected mock instance in tool result"
     assert result.text, "Response is empty."
     assert "ocid1.instance" in result.text, "List of instances not found."
 

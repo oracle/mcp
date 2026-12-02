@@ -3,6 +3,7 @@
 # https://oss.oracle.com/licenses/upl.
 
 
+@mcp.oracle-oci-object-storage-mcp-server
 Feature: OCI Object Storage MCP Server
   Scenario: Get the namespace
     Given the mock OCI services are running

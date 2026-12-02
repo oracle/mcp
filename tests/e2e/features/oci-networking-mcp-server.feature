@@ -2,6 +2,7 @@
 # Licensed under the Universal Permissive License v1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
+@mcp.oracle-oci-networking-mcp-server
 Feature: OCI Networking MCP Server
   Scenario: List the networking tools available in the agent
     Given the mock OCI services are running

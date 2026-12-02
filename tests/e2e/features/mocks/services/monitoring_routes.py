@@ -22,6 +22,7 @@ def list_alarms():
 
 
 @monitoring_bp.route("/metrics", methods=["GET"])
+@monitoring_bp.route("/metrics/actions/listMetrics", methods=["POST"])
 def list_metrics():
     compartment_id = request.args.get("compartmentId")
     items = METRICS

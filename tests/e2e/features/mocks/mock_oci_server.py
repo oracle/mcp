@@ -31,6 +31,11 @@ def health():
     return jsonify({"status": "healthy"}), 200
 
 
+@app.get("/services/v2/credentials")
+def goldengate_startup_check():
+    return jsonify({"items": []})
+
+
 # Dynamically load and register blueprints from services/
 services_dir = os.path.join(os.path.dirname(__file__), "services")
 if os.path.exists(services_dir):

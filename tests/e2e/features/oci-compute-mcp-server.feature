@@ -3,6 +3,7 @@
 # https://oss.oracle.com/licenses/upl.
 
 
+@mcp.oracle-oci-compute-mcp-server
 Feature: OCI Compute MCP Server
   Scenario: List the compute tools available in the agent
     Given the mock OCI services are running

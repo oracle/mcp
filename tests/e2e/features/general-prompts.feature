@@ -4,9 +4,8 @@
 
 
 Feature: OCI MCP Servers
+  @mcp-catalog
   Scenario: List the tools available in the agent
     Given the mock OCI services are running
-    And the Codex CLI is configured with OCI tools
-    When I send a request with the prompt "What tools do you have? List all by name"
-    Then the response should contain a list of tools available
+    Then Codex should discover tools from every configured MCP server
 

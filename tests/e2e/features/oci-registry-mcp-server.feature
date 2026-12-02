@@ -3,6 +3,7 @@
 # https://oss.oracle.com/licenses/upl.
 
 
+@mcp.oracle-oci-registry-mcp-server
 Feature: OCI Registry MCP Server
   Scenario: List the registry tools available in the agent
     Given the mock OCI services are running

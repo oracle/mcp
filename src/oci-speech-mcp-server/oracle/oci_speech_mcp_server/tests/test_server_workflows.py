@@ -539,7 +539,7 @@ def test_local_transcription_surfaces_post_create_download_failure(mock_clients,
 def test_list_voices_and_synthesis(mock_clients, monkeypatch, tmp_path):
     monkeypatch.setenv("OCI_SPEECH_OUTPUT_ROOT", str(tmp_path))
     voice = oci.ai_speech.models.VoiceSummary(voice_id="voice")
-    mock_clients.speech_tts.list_voices.return_value = resp(SimpleNamespace(items=[voice]))
+    mock_clients.speech.list_voices.return_value = resp(SimpleNamespace(items=[voice]))
     listed = tts_tools.list_voices(
         "compartment",
         model_name="TTS_1_STANDARD",
@@ -548,15 +548,15 @@ def test_list_voices_and_synthesis(mock_clients, monkeypatch, tmp_path):
         max_items=10,
     )
     assert listed.data[0]["voice_id"] == "voice"
-    assert "us-phoenix-1" in listed.notes[0]
-    mock_clients.speech_tts.list_voices.assert_called_once_with(
+    assert "us-ashburn-1" in listed.notes[0]
+    mock_clients.speech.list_voices.assert_called_once_with(
         compartment_id="compartment",
         model_name="TTS_1_STANDARD",
         language_code="en-US",
         display_name="Amy",
     )
 
-    mock_clients.speech_tts.synthesize_speech.return_value = resp(stream_data(b"audio"), status=200)
+    mock_clients.speech.synthesize_speech.return_value = resp(stream_data(b"audio"), status=200)
     standard = tts_tools.synthesize_speech(
         "hello",
         "compartment",
@@ -571,8 +571,9 @@ def test_list_voices_and_synthesis(mock_clients, monkeypatch, tmp_path):
         overwrite=False,
     )
     assert Path(standard.data["local_path"]).read_bytes() == b"audio"
+    assert standard.data["region"] == "us-ashburn-1"
 
-    mock_clients.speech_tts.synthesize_speech.return_value = resp(stream_data(b"marks"))
+    mock_clients.speech.synthesize_speech.return_value = resp(stream_data(b"marks"))
     natural = tts_tools.synthesize_speech(
         "<speak>Hello</speak>",
         "compartment",
@@ -592,6 +593,41 @@ def test_list_voices_and_synthesis(mock_clients, monkeypatch, tmp_path):
         tts_tools.synthesize_speech("hello", "c", "v", "bad.mp3", language_code="en-US")
     with pytest.raises(RuntimeError, match="require output_format"):
         tts_tools.synthesize_speech("hello", "c", "v", "bad.mp3", speech_mark_types=["WORD"])
+
+
+def test_tts_supported_regions_are_current():
+    assert tts_tools.TTS_REGIONS == frozenset(
+        {
+            "ap-melbourne-1",
+            "ap-mumbai-1",
+            "eu-frankfurt-1",
+            "me-abudhabi-1",
+            "me-dubai-1",
+            "us-ashburn-1",
+            "us-chicago-1",
+            "us-phoenix-1",
+        }
+    )
+
+
+@pytest.mark.parametrize("region", sorted(tts_tools.TTS_REGIONS))
+def test_list_voices_accepts_each_tts_region(mock_clients, region):
+    mock_clients.region = region
+    mock_clients.speech.list_voices.return_value = resp(SimpleNamespace(items=[]))
+
+    result = tts_tools.list_voices("compartment", max_items=100)
+
+    assert result.data == []
+    assert region in result.notes[0]
+
+
+def test_tts_rejects_unsupported_region_before_api_call(mock_clients):
+    mock_clients.region = "uk-london-1"
+
+    with pytest.raises(RuntimeError, match="not available in configured region"):
+        tts_tools.list_voices("compartment")
+
+    mock_clients.speech.list_voices.assert_not_called()
 
 
 def test_ssml_validation_and_model_constraints(mock_clients, monkeypatch, tmp_path):

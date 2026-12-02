@@ -12,7 +12,7 @@ from fastmcp import FastMCP
 from pydantic import Field
 
 from ..models import AudioFormat, OperationResult, SpeechModel, TextType
-from ..utils.clients import TTS_REGION, get_clients
+from ..utils.clients import get_clients
 from ..utils.paths import safe_output_path
 from ..utils.responses import page_items, raise_safe, response_header, to_dict, write_stream
 
@@ -27,6 +27,29 @@ SUPPORTED_SSML_TAGS = {
     "prosody",
     "voice",
 }
+TTS_REGIONS = frozenset(
+    {
+        "ap-melbourne-1",
+        "ap-mumbai-1",
+        "eu-frankfurt-1",
+        "me-abudhabi-1",
+        "me-dubai-1",
+        "us-ashburn-1",
+        "us-chicago-1",
+        "us-phoenix-1",
+    }
+)
+
+
+def _tts_client() -> tuple[Any, str]:
+    clients = get_clients()
+    if clients.region not in TTS_REGIONS:
+        supported = ", ".join(sorted(TTS_REGIONS))
+        raise ValueError(
+            f"Text-to-speech is not available in configured region {clients.region!r}. "
+            f"Set OCI_REGION to one of: {supported}."
+        )
+    return clients.speech, clients.region
 
 
 def validate_ssml(text: str) -> set[str]:
@@ -51,7 +74,7 @@ def list_voices(
     display_name: str | None = None,
     max_items: int = Field(default=100, ge=1, le=1000),
 ) -> OperationResult:
-    """List text-to-speech voices in Phoenix with a bounded response."""
+    """List text-to-speech voices in the configured supported region."""
     kwargs: dict[str, Any] = {"compartment_id": compartment_id}
     if model_name:
         kwargs["model_name"] = model_name
@@ -60,10 +83,11 @@ def list_voices(
     if display_name:
         kwargs["display_name"] = display_name
     try:
-        response = get_clients().speech_tts.list_voices(**kwargs)
+        client, region = _tts_client()
+        response = client.list_voices(**kwargs)
         all_voices = page_items(response.data)
         voices = all_voices[:max_items]
-        notes = [f"Text-to-speech calls are routed to {TTS_REGION}."]
+        notes = [f"Text-to-speech calls use the configured OCI region {region}."]
         if len(all_voices) > max_items:
             notes.append(
                 "The voice list was truncated to max_items; the OCI ListVoices API "
@@ -100,6 +124,7 @@ def synthesize_speech(
 ) -> OperationResult:
     """Synthesize text or SSML and stream it to a contained local file."""
     try:
+        client, region = _tts_client()
         ssml_tags: set[str] = set()
         if text_type == "SSML":
             ssml_tags = validate_ssml(text)
@@ -138,7 +163,7 @@ def synthesize_speech(
             configuration=configuration,
         )
         destination = safe_output_path(output_filename, overwrite=overwrite)
-        response = get_clients().speech_tts.synthesize_speech(details)
+        response = client.synthesize_speech(details)
         byte_count = write_stream(
             response.data,
             destination,
@@ -159,7 +184,7 @@ def synthesize_speech(
                 "voice_id": voice_id,
                 "text_type": text_type,
                 "output_format": output_format,
-                "region": TTS_REGION,
+                "region": region,
             },
             status=getattr(response, "status", None),
             opc_request_id=response_header(response, "opc-request-id"),

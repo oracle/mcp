@@ -9,7 +9,7 @@ HTTP and request-signing utilities for GoldenGate and OCI calls.
 import base64
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import format_datetime
 from typing import Any
 
@@ -20,6 +20,11 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from .consts import DEFAULT_TIMEOUT_SECONDS
+from .security import redact_text
+
+
+class GoldenGateHttpError(RuntimeError):
+    """A GoldenGate REST request failed at the transport or HTTP layer."""
 
 
 def _classify_request_error(exc: requests.exceptions.RequestException) -> str:
@@ -51,7 +56,7 @@ def sign_oci_request(cfg: dict, method: str, path_with_query: str, host: str, bo
     if not cfg.get("tenancyOCID") or not cfg.get("userOCID") or not cfg.get("keyFingerprint") or not cfg.get("privateKeyPEM"):
         raise ValueError("OCI signer is not fully configured")
 
-    date = format_datetime(datetime.now(timezone.utc), usegmt=True)
+    date = format_datetime(datetime.now(UTC), usegmt=True)
     headers_to_sign = ["(request-target)", "host", "date"]
     signing = f"(request-target): {method.lower()} {path_with_query}\nhost: {host}\ndate: {date}"
     headers: dict[str, str] = {"date": date}
@@ -87,6 +92,14 @@ def sign_oci_request(cfg: dict, method: str, path_with_query: str, host: str, bo
     return headers
 
 
+class GoldenGateHTTPError(GoldenGateHttpError):
+    """A sanitized service error with a machine-readable HTTP status."""
+
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class HttpClient:
     """Minimal HTTP client wrapper around requests for GoldenGate REST APIs."""
     def __init__(self, cfg: dict):
@@ -95,10 +108,16 @@ class HttpClient:
         self.timeout = DEFAULT_TIMEOUT_SECONDS
         self.session = requests.Session()
 
+    def close(self) -> None:
+        """Release the HTTP session after the MCP server stops."""
+        self.session.close()
+
     def _headers(self, method: str, url: str, body: dict | None = None, custom_headers: dict | None = None) -> tuple[dict, str | None]:
         """Build request headers and serialized body."""
         headers = {"Accept": "application/json"}
         body_str = json.dumps(body) if body is not None else None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
 
         if custom_headers:
             headers.update(custom_headers)
@@ -122,9 +141,12 @@ class HttpClient:
             )
         except requests.exceptions.RequestException as exc:
             reason = _classify_request_error(exc)
-            raise RuntimeError(f"{method.upper()} {path} failed: {reason}") from exc
+            raise GoldenGateHttpError(f"{method.upper()} {redact_text(path)} failed: {reason}") from exc
         if not (200 <= resp.status_code < 300):
-            raise RuntimeError(f"{method.upper()} {path} failed: {resp.status_code} {resp.text}")
+            raise GoldenGateHTTPError(
+                resp.status_code,
+                f"{method.upper()} {redact_text(path)} failed: {resp.status_code} {redact_text(resp.text)}",
+            )
         if response_text:
             return resp.text
         try:

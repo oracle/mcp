@@ -6,12 +6,17 @@ https://oss.oracle.com/licenses/upl.
 
 import os
 import tempfile
+from base64 import b64encode
+from contextlib import closing
+from hashlib import md5
 from logging import Logger
 from pathlib import Path
 from typing import Annotated, List
 
 import oci
+from crc32c import crc32c
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.oci import OCIProvider
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.utilities.auth import parse_scopes
@@ -19,19 +24,36 @@ from oracle.oci_object_storage_mcp_server.models import (
     Bucket,
     BucketSummary,
     ListObjects,
-    ObjectSummary,
+    ObjectContent,
     ObjectVersionCollection,
     map_bucket,
     map_bucket_summary,
+    map_object_content,
     map_object_summary,
     map_object_version_summary,
 )
+from pydantic import Field
 
 from . import __project__, __version__
 
 logger = Logger(__name__, level="INFO")
 
 mcp = FastMCP(name=__project__)
+
+
+def _get_max_get_object_bytes() -> int:
+    """Read and validate the server's object-body byte limit at startup."""
+    try:
+        limit = int(os.getenv("OCI_MCP_MAX_GET_OBJECT_BYTES", str(1024 * 1024)))
+        if limit > 0:
+            return limit
+    except ValueError:
+        pass
+    raise ValueError("OCI_MCP_MAX_GET_OBJECT_BYTES must be a positive integer number of bytes")
+
+
+_MAX_GET_OBJECT_BYTES = _get_max_get_object_bytes()
+_GET_OBJECT_CHUNK_BYTES = 64 * 1024
 
 _SENSITIVE_UPLOAD_PREFIXES = (
     Path.home() / ".oci",
@@ -242,27 +264,61 @@ def list_object_versions(
     return ObjectVersionCollection(items=versioned_objects, prefixes=prefixes)
 
 
-@mcp.tool(description="Get a specific object from an object storage bucket")
+@mcp.tool(
+    description=(
+        "Get object content and metadata directly. Returns UTF-8 text or lossless base64; "
+        f"streams exceeding {_MAX_GET_OBJECT_BYTES} bytes are rejected without returning partial content. "
+        "Verifies Content-MD5 or, when absent, opc-content-crc32c. "
+        "Without either checksum, completeness relies on HTTP framing."
+    )
+)
 def get_object(
-    bucket_name: Annotated[str, "The name of the bucket"],
-    compartment_id: Annotated[
-        str,
-        "The OCID of the compartment."
-        "If compartment id is not provided, use the root compartment id or the tenancy id",
-    ],
-    object_name: Annotated[str, "The name of the object"],
-    version_id: Annotated[str, "Optional version ID of the object"] = "",
-) -> ObjectSummary:
+    bucket_name: str = Field(..., description="The name of the bucket"),
+    compartment_id: str = Field(
+        ...,
+        description="The compartment OCID. Use the root compartment or tenancy OCID for the tenancy root.",
+    ),
+    object_name: str = Field(..., description="The name of the object"),
+    version_id: str = Field("", description="Optional version ID of the object"),
+) -> ObjectContent:
     object_storage_client = get_object_storage_client()
     namespace_name = get_object_storage_namespace(compartment_id)
-    obj = object_storage_client.get_object(
+    response = object_storage_client.get_object(
         namespace_name,
         bucket_name,
         object_name,
         version_id=version_id,
-    ).data
+    )
 
-    return map_object_summary(obj)
+    with closing(response.data) as body:
+        data = bytearray()
+        while True:
+            # Bound bytes exposed by the SDK without transparent decompression.
+            # One extra byte distinguishes an exact-limit body from an oversized stream.
+            remaining = _MAX_GET_OBJECT_BYTES + 1 - len(data)
+            chunk = body.raw.read(min(_GET_OBJECT_CHUNK_BYTES, remaining), decode_content=False)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data) > _MAX_GET_OBJECT_BYTES:
+                raise ToolError(
+                    f"Object exceeds the get_object limit of {_MAX_GET_OBJECT_BYTES} bytes; "
+                    "no content was returned."
+                )
+
+        headers = {key.lower(): value for key, value in response.headers.items()}
+        expected_md5 = headers.get("content-md5")
+        expected_crc32c = headers.get("opc-content-crc32c")
+        if expected_md5 is not None:
+            actual_md5 = b64encode(md5(data, usedforsecurity=False).digest()).decode("ascii")
+            if actual_md5 != expected_md5:
+                raise ToolError("Object Content-MD5 checksum mismatch; no content was returned.")
+        elif expected_crc32c is not None:
+            actual_crc32c = b64encode(crc32c(data).to_bytes(4, "big")).decode("ascii")
+            if actual_crc32c != expected_crc32c:
+                raise ToolError("Object opc-content-crc32c checksum mismatch; no content was returned.")
+
+        return map_object_content(namespace_name, bucket_name, object_name, bytes(data), headers)
 
 
 @mcp.tool(description="Upload an object to an object storage bucket")

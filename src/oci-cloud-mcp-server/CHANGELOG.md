@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- Require FastMCP 4.2.2 and `oracle-mcp-common>=0.3.0,<0.4.0` for the
+  FastMCP 4 runtime and shared authentication integration.
+
+### Changed
+
+- Update locked dnspython to 2.9.2.
+
+- Resolve Common from the published package within the existing dependency bounds
+  for development and CI. Local Common source testing now requires explicit opt-in.
+
+## 2.3.1
+
+### Security
+
+- Resolve client and model names through the installed OCI SDK's service exports and model mappings. Validate operation and explicit model identities before constructors, and reuse validated objects for error hints instead of resolving rejected input again.
+
 ## 2.3.0
 
 ### Added

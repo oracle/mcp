@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- `get_object` returns `ObjectContent` instead of `ObjectSummary`, with object
+  identity, metadata, content, and `utf-8` or `base64` encoding.
+
+### Added
+
+- `OCI_MCP_MAX_GET_OBJECT_BYTES` configures the `get_object` body limit at startup;
+  default 1 MiB. Invalid values prevent startup.
+- `get_object` preserves the service's archival state as optional `archival_state`.
+
+### Changed
+
+- Upgraded the MCP runtime to FastMCP 4.2.2. Tool listings now include display titles.
+- Updated the locked dnspython dependency to 2.9.2.
+
+### Fixed
+
+- Fixed `get_object` failing with `'Response' object has no attribute 'name'` by
+  reading the SDK stream. The byte limit is enforced while reading,
+  oversized streams return an error without partial content,
+  and the stream closes on success and failure.
+  ([#563](https://github.com/oracle/mcp/issues/563))
+- `get_object` verifies `Content-MD5` when provided and rejects mismatched bodies,
+  including streams ended early by incorrect HTTP framing.
+- When `Content-MD5` is absent, `get_object` verifies the full-object
+  `opc-content-crc32c` checksum, including for multipart objects.
+
 ## 2.0.3
 
 ### Security

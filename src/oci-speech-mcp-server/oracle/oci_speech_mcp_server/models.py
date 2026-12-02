@@ -43,10 +43,7 @@ class EntityListInput(BaseModel):
     )
     customization_id: str | None = Field(
         default=None,
-        description=(
-            "OCID of an existing reusable entity customization. Use only when "
-            "entities is empty."
-        ),
+        description=("OCID of an existing reusable entity customization. Use only when entities is empty."),
     )
     entity_type: str = Field(min_length=1, max_length=64)
     entities: list[EntityInput] = Field(default_factory=list, max_length=1024)
@@ -55,14 +52,11 @@ class EntityListInput(BaseModel):
     def inline_entities_or_reference(self):
         if self.entities:
             if self.customization_id is not None:
-                raise ValueError(
-                    "A populated entity list cannot also reference customization_id."
-                )
+                raise ValueError("A populated entity list cannot also reference customization_id.")
             return self
         if (self.alias is None) == (self.customization_id is None):
             raise ValueError(
-                "An entity list without entities must reference exactly one of "
-                "alias or customization_id."
+                "An entity list without entities must reference exactly one of alias or customization_id."
             )
         return self
 
@@ -75,9 +69,7 @@ class InlineCustomizationInput(BaseModel):
     def reference_examples_match_entity_types(self):
         if not self.reference_examples:
             if any(not entity_list.entities for entity_list in self.entity_lists):
-                raise ValueError(
-                    "Existing customization references require reference_examples."
-                )
+                raise ValueError("Existing customization references require reference_examples.")
             return self
         entity_types = {item.entity_type.casefold() for item in self.entity_lists}
         placeholders = {
@@ -88,8 +80,7 @@ class InlineCustomizationInput(BaseModel):
         unknown = sorted(placeholders - entity_types)
         if unknown:
             raise ValueError(
-                "Reference-example placeholders must match an entity_type; unknown: "
-                + ", ".join(unknown)
+                "Reference-example placeholders must match an entity_type; unknown: " + ", ".join(unknown)
             )
         return self
 
@@ -129,9 +120,7 @@ TaskLifecycle = Literal[
     "CANCELED",
 ]
 
-CustomizationLifecycle = Literal[
-    "CREATING", "ACTIVE", "UPDATING", "DELETING", "DELETED", "FAILED"
-]
+CustomizationLifecycle = Literal["CREATING", "ACTIVE", "UPDATING", "DELETING", "DELETED", "FAILED"]
 
 AudioFormat = Literal["MP3", "PCM", "OGG", "JSON"]
 SpeechModel = Literal["TTS_1_STANDARD", "TTS_2_NATURAL"]

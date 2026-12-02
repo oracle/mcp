@@ -9,7 +9,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - Aligned runtime dependencies with the current monorepo releases of FastMCP
-  3.4.10 and `oracle-mcp-common` 0.2.x.
+  4.2.2 and `oracle-mcp-common` 0.3.x.
+- Hardened source distributions by excluding development, credential, cache,
+  and local runtime artifacts.
 
 ### Added
 

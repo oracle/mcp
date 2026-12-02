@@ -37,16 +37,10 @@ def validate_ssml(text: str) -> set[str]:
     root_name = root.tag.rsplit("}", 1)[-1]
     if root_name != "speak":
         raise ValueError("SSML must use <speak> as its root element.")
-    tags = {
-        element.tag.rsplit("}", 1)[-1]
-        for element in root.iter()
-        if isinstance(element.tag, str)
-    }
+    tags = {element.tag.rsplit("}", 1)[-1] for element in root.iter() if isinstance(element.tag, str)}
     unsupported = sorted(tags - SUPPORTED_SSML_TAGS)
     if unsupported:
-        raise ValueError(
-            "Unsupported OCI Speech SSML tag(s): " + ", ".join(unsupported)
-        )
+        raise ValueError("Unsupported OCI Speech SSML tag(s): " + ", ".join(unsupported))
     return tags
 
 
@@ -93,13 +87,9 @@ def synthesize_speech(
         max_length=10000,
         description="Plain text or complete SSML, including the required <speak> root.",
     ),
-    compartment_id: str = Field(
-        description="Compartment OCID authorized for text-to-speech."
-    ),
+    compartment_id: str = Field(description="Compartment OCID authorized for text-to-speech."),
     voice_id: str = Field(description="Voice ID returned by list_voices."),
-    output_filename: str = Field(
-        description="Relative path under OCI_SPEECH_OUTPUT_ROOT."
-    ),
+    output_filename: str = Field(description="Relative path under OCI_SPEECH_OUTPUT_ROOT."),
     model_name: SpeechModel = "TTS_1_STANDARD",
     language_code: str | None = None,
     text_type: TextType = "TEXT",

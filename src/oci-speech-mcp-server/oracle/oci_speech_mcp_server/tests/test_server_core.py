@@ -73,7 +73,7 @@ async def test_tool_annotations_match_side_effects():
 
     assert len(tools) == 21
     by_name = {tool.name: tool.annotations for tool in tools}
-    schemas_by_name = {tool.name: tool.inputSchema for tool in tools}
+    schemas_by_name = {tool.name: tool.input_schema for tool in tools}
     read_only = {
         "get_customization",
         "get_transcription_job",
@@ -104,10 +104,10 @@ async def test_tool_annotations_match_side_effects():
     assert set(by_name) == read_only | additive | mutating
     for name, annotations in by_name.items():
         assert annotations is not None, name
-        assert annotations.openWorldHint is True, name
-        assert annotations.readOnlyHint is (name in read_only), name
-        assert annotations.destructiveHint is (name not in read_only | additive), name
-        assert annotations.idempotentHint is (name in read_only), name
+        assert annotations.open_world_hint is True, name
+        assert annotations.read_only_hint is (name in read_only), name
+        assert annotations.destructive_hint is (name not in read_only | additive), name
+        assert annotations.idempotent_hint is (name in read_only), name
     for name in ("create_transcription_job", "transcribe_local_file"):
         assert schemas_by_name[name]["properties"]["domain"]["const"] == "GENERIC"
 
@@ -121,9 +121,7 @@ def test_response_helpers_and_safe_errors(caplog):
     assert result.notes == ["note"]
     assert responses.to_dict(None) is None
     assert (
-        responses.response_header(
-            SimpleNamespace(headers={"Opc-Next-Page": "next"}), "opc-next-page"
-        )
+        responses.response_header(SimpleNamespace(headers={"Opc-Next-Page": "next"}), "opc-next-page")
         == "next"
     )
     assert responses.response_header(SimpleNamespace(headers=None), "missing") is None
@@ -143,39 +141,30 @@ def test_response_helpers_and_safe_errors(caplog):
     assert "invalid" not in str(service_failure.value)
     with pytest.raises(RuntimeError, match="transport error") as request_failure:
         responses.call_oci(
-            "bad", lambda: (_ for _ in ()).throw(
-                oci.exceptions.RequestException("https://secret.example/resource")
-            )
+            "bad",
+            lambda: (_ for _ in ()).throw(oci.exceptions.RequestException("https://secret.example/resource")),
         )
     assert "secret.example" not in str(request_failure.value)
     with pytest.raises(RuntimeError, match="unexpectedly"):
-        responses.call_oci(
-            "bad", lambda: (_ for _ in ()).throw(TypeError("private"))
-        )
+        responses.call_oci("bad", lambda: (_ for _ in ()).throw(TypeError("private")))
     assert "Unexpected TypeError" in caplog.text
     assert "private" not in caplog.text
 
     with pytest.raises(RuntimeError, match=r"EACCES \(errno 13\)") as failure:
         responses.call_oci(
             "write",
-            lambda: (_ for _ in ()).throw(
-                PermissionError(errno.EACCES, "denied", "/sensitive/path")
-            ),
+            lambda: (_ for _ in ()).throw(PermissionError(errno.EACCES, "denied", "/sensitive/path")),
         )
     assert "/sensitive/path" not in str(failure.value)
 
 
 def test_pagination(mock_clients):
     first = resp(
-        SimpleNamespace(
-            items=[oci.ai_speech.models.TranscriptionJobSummary(id="1")]
-        ),
+        SimpleNamespace(items=[oci.ai_speech.models.TranscriptionJobSummary(id="1")]),
         {"opc-next-page": "second", "opc-request-id": "one"},
     )
     second = resp(
-        SimpleNamespace(
-            items=[oci.ai_speech.models.TranscriptionJobSummary(id="2")]
-        ),
+        SimpleNamespace(items=[oci.ai_speech.models.TranscriptionJobSummary(id="2")]),
         {"opc-request-id": "two"},
     )
     mock_clients.speech.list_transcription_jobs.side_effect = [first, second]
@@ -271,9 +260,7 @@ def test_transcription_crud_and_tasks(mock_clients):
     assert details.model_details.transcription_settings.diarization.number_of_speakers == 2
 
     with pytest.raises(ValueError, match="requires diarization"):
-        transcription_tools.transcription_model(
-            "ORACLE", "GENERIC", "en-US", False, 2, None
-        )
+        transcription_tools.transcription_model("ORACLE", "GENERIC", "en-US", False, 2, None)
     whisper = transcription_tools.transcription_model(
         "WHISPER_LARGE_V3T", "GENERIC", "auto", False, None, "domain words"
     )
@@ -312,24 +299,15 @@ def test_transcription_crud_and_tasks(mock_clients):
             model_type="WHISPER_LARGE_V2",
             language_code="en-US",
         )
-    transcription_tools.validate_transcription_options(
-        "WHISPER_LARGE_V3T", "auto", "domain words", True
-    )
-    transcription_tools.validate_transcription_options(
-        "FUTURE_MODEL", "en-US", None, False
-    )
+    transcription_tools.validate_transcription_options("WHISPER_LARGE_V3T", "auto", "domain words", True)
+    transcription_tools.validate_transcription_options("FUTURE_MODEL", "en-US", None, False)
     mock_clients.speech.create_transcription_job.assert_not_called()
 
     mock_clients.speech.get_transcription_job.return_value = resp(job)
     assert transcription_tools.get_transcription_job("job").data["id"] == "job"
 
     mock_clients.speech.update_transcription_job.return_value = resp(job)
-    assert (
-        transcription_tools.update_transcription_job("job", display_name="new").data[
-            "id"
-        ]
-        == "job"
-    )
+    assert transcription_tools.update_transcription_job("job", display_name="new").data["id"] == "job"
     with pytest.raises(ValueError, match="at least one"):
         transcription_tools.update_transcription_job("job")
 
@@ -365,9 +343,7 @@ def test_transcription_crud_and_tasks(mock_clients):
         assert result.status == 202
 
     task = oci.ai_speech.models.TranscriptionTaskSummary(id="task")
-    mock_clients.speech.list_transcription_tasks.return_value = resp(
-        SimpleNamespace(items=[task])
-    )
+    mock_clients.speech.list_transcription_tasks.return_value = resp(SimpleNamespace(items=[task]))
     listed = transcription_tools.list_transcription_tasks(
         "job", lifecycle_state="SUCCEEDED", max_items=10, page="page"
     )
@@ -376,9 +352,7 @@ def test_transcription_crud_and_tasks(mock_clients):
 
 def test_update_and_delete_pass_if_match(mock_clients):
     mock_clients.speech.update_transcription_job.return_value = resp(None)
-    transcription_tools.update_transcription_job(
-        "job", description="new", if_match="etag"
-    )
+    transcription_tools.update_transcription_job("job", description="new", if_match="etag")
     assert mock_clients.speech.update_transcription_job.call_args.kwargs["if_match"] == "etag"
     mock_clients.speech.delete_transcription_job.return_value = resp(None)
     transcription_tools.delete_transcription_job("job", if_match="etag")
@@ -415,9 +389,7 @@ def test_stream_writer_variants(tmp_path):
         raise OSError(errno.ENOSPC, "disk full")
 
     interrupted = SimpleNamespace(
-        raw=SimpleNamespace(
-            stream=lambda size, decode_content: interrupted_stream()
-        )
+        raw=SimpleNamespace(stream=lambda size, decode_content: interrupted_stream())
     )
     with pytest.raises(OSError, match="disk full"):
         responses.write_stream(interrupted, interrupted_path)

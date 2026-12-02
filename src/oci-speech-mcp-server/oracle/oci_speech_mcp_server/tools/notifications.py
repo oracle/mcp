@@ -29,10 +29,7 @@ def setup_transcription_notifications(
     topic_id: str | None = None,
     topic_name: str | None = None,
     topic_description: str | None = None,
-    subscription_protocol: Literal[
-        "EMAIL", "HTTPS", "PAGERDUTY", "SLACK", "ORACLE_FUNCTIONS"
-    ]
-    | None = None,
+    subscription_protocol: Literal["EMAIL", "HTTPS", "PAGERDUTY", "SLACK", "ORACLE_FUNCTIONS"] | None = None,
     subscription_endpoint: str | None = None,
     event_types: list[EventType] | None = None,
     transcription_job_id: str | None = None,
@@ -43,9 +40,7 @@ def setup_transcription_notifications(
     if (topic_id is None) == (topic_name is None):
         raise ValueError("Provide exactly one of topic_id or topic_name.")
     if (subscription_protocol is None) != (subscription_endpoint is None):
-        raise ValueError(
-            "subscription_protocol and subscription_endpoint must be provided together."
-        )
+        raise ValueError("subscription_protocol and subscription_endpoint must be provided together.")
     selected_events = DEFAULT_EVENT_TYPES if event_types is None else event_types
     if not selected_events:
         raise ValueError("event_types must not be empty.")
@@ -80,9 +75,7 @@ def setup_transcription_notifications(
             )
             created["subscription"] = to_dict(subscription_response.data)
             if subscription_protocol == "EMAIL":
-                notes.append(
-                    "The email subscription remains PENDING until the recipient confirms it."
-                )
+                notes.append("The email subscription remains PENDING until the recipient confirms it.")
 
         condition: dict[str, Any] = {"eventType": selected_events}
         if transcription_job_id:
@@ -107,9 +100,7 @@ def setup_transcription_notifications(
             )
         )
         created["rule"] = to_dict(rule_response.data)
-        notes.append(
-            "Ensure the OCI Events service can publish to the selected Notifications topic."
-        )
+        notes.append("Ensure the OCI Events service can publish to the selected Notifications topic.")
         return OperationResult(
             operation="setup_transcription_notifications",
             data=created,
@@ -119,9 +110,7 @@ def setup_transcription_notifications(
         )
     except Exception as error:
         if created:
-            logger.warning(
-                "Notification setup stopped after creating: %s", ", ".join(created)
-            )
+            logger.warning("Notification setup stopped after creating: %s", ", ".join(created))
             failure = safe_error_details(error)
             return OperationResult(
                 operation="setup_transcription_notifications",

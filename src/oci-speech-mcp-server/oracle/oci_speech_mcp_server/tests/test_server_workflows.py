@@ -35,11 +35,7 @@ def resp(data=None, headers=None, status=200):
 
 
 def stream_data(*chunks):
-    return SimpleNamespace(
-        raw=SimpleNamespace(
-            stream=lambda size, decode_content: iter(chunks)
-        )
-    )
+    return SimpleNamespace(raw=SimpleNamespace(stream=lambda size, decode_content: iter(chunks)))
 
 
 @pytest.mark.parametrize(
@@ -47,27 +43,19 @@ def stream_data(*chunks):
     [
         (ValueError("invalid request"), False),
         (
-            oci.exceptions.ServiceError(
-                400, "InvalidParameter", {"opc-request-id": "request"}, "invalid"
-            ),
+            oci.exceptions.ServiceError(400, "InvalidParameter", {"opc-request-id": "request"}, "invalid"),
             True,
         ),
         (
-            oci.exceptions.ServiceError(
-                408, "RequestTimeout", {"opc-request-id": "request"}, "timeout"
-            ),
+            oci.exceptions.ServiceError(408, "RequestTimeout", {"opc-request-id": "request"}, "timeout"),
             False,
         ),
         (
-            oci.exceptions.ServiceError(
-                429, "TooManyRequests", {"opc-request-id": "request"}, "throttled"
-            ),
+            oci.exceptions.ServiceError(429, "TooManyRequests", {"opc-request-id": "request"}, "throttled"),
             False,
         ),
         (
-            oci.exceptions.ServiceError(
-                500, "InternalError", {"opc-request-id": "request"}, "failed"
-            ),
+            oci.exceptions.ServiceError(500, "InternalError", {"opc-request-id": "request"}, "failed"),
             False,
         ),
         (oci.exceptions.RequestException("connection lost"), False),
@@ -78,29 +66,26 @@ def test_create_failure_classification(error, expected):
 
 
 def test_wait_for_job_success_and_timeout(mock_clients, monkeypatch):
-    accepted = oci.ai_speech.models.TranscriptionJob(
-        id="job", lifecycle_state="IN_PROGRESS"
-    )
-    succeeded = oci.ai_speech.models.TranscriptionJob(
-        id="job", lifecycle_state="SUCCEEDED"
-    )
+    accepted = oci.ai_speech.models.TranscriptionJob(id="job", lifecycle_state="IN_PROGRESS")
+    succeeded = oci.ai_speech.models.TranscriptionJob(id="job", lifecycle_state="SUCCEEDED")
     mock_clients.speech.get_transcription_job.side_effect = [
         resp(accepted),
         resp(succeeded),
     ]
     monkeypatch.setattr(transcription_tools.time, "sleep", lambda _: None)
-    assert transcription_tools.wait_for_job(
-        "job", timeout_seconds=10, poll_interval_seconds=2
-    ).data.lifecycle_state == "SUCCEEDED"
+    assert (
+        transcription_tools.wait_for_job(
+            "job", timeout_seconds=10, poll_interval_seconds=2
+        ).data.lifecycle_state
+        == "SUCCEEDED"
+    )
 
     mock_clients.speech.get_transcription_job.side_effect = None
     mock_clients.speech.get_transcription_job.return_value = resp(accepted)
     values = iter([0, 20])
     monkeypatch.setattr(transcription_tools.time, "monotonic", lambda: next(values))
     with pytest.raises(TimeoutError, match="last state"):
-        transcription_tools.wait_for_job(
-            "job", timeout_seconds=10, poll_interval_seconds=2
-        )
+        transcription_tools.wait_for_job("job", timeout_seconds=10, poll_interval_seconds=2)
 
 
 def test_download_transcription_outputs(mock_clients, monkeypatch, tmp_path):
@@ -120,37 +105,27 @@ def test_download_transcription_outputs(mock_clients, monkeypatch, tmp_path):
     good = oci.ai_speech.models.TranscriptionTask(
         id="task-1", lifecycle_state="SUCCEEDED", output_location=location
     )
-    failed = oci.ai_speech.models.TranscriptionTask(
-        id="task-2", lifecycle_state="FAILED"
-    )
+    failed = oci.ai_speech.models.TranscriptionTask(id="task-2", lifecycle_state="FAILED")
     mock_clients.speech.get_transcription_task.side_effect = [resp(good), resp(failed)]
     mock_clients.object_storage.get_object.side_effect = [
         resp(stream_data(b"first")),
         resp(stream_data(b"second")),
     ]
-    result = transcription_tools.download_transcription_results(
-        "job", "results", overwrite=False
-    )
+    result = transcription_tools.download_transcription_results("job", "results", overwrite=False)
     assert result.count == 2
     assert Path(result.data[0]["local_path"]).read_bytes() == b"first"
     assert Path(result.data[1]["local_path"]).name == "task-1-result.json"
 
-    mock_clients.speech.list_transcription_tasks.return_value = resp(
-        SimpleNamespace(items=[])
-    )
+    mock_clients.speech.list_transcription_tasks.return_value = resp(SimpleNamespace(items=[]))
     empty = transcription_tools.download_transcription_results("job", "empty")
     assert empty.count == 0
     assert empty.notes
 
 
-def test_download_transcription_outputs_reports_partial_and_retries(
-    mock_clients, monkeypatch, tmp_path
-):
+def test_download_transcription_outputs_reports_partial_and_retries(mock_clients, monkeypatch, tmp_path):
     monkeypatch.setenv("OCI_SPEECH_OUTPUT_ROOT", str(tmp_path))
     mock_clients.speech.list_transcription_tasks.return_value = resp(
-        SimpleNamespace(
-            items=[oci.ai_speech.models.TranscriptionTaskSummary(id="task")]
-        )
+        SimpleNamespace(items=[oci.ai_speech.models.TranscriptionTaskSummary(id="task")])
     )
     task = oci.ai_speech.models.TranscriptionTask(
         id="task",
@@ -167,9 +142,7 @@ def test_download_transcription_outputs_reports_partial_and_retries(
         oci.exceptions.RequestException("connection lost"),
     ]
 
-    partial = transcription_tools.download_transcription_results(
-        "job", "results", overwrite=False
-    )
+    partial = transcription_tools.download_transcription_results("job", "results", overwrite=False)
 
     assert partial.count == 1
     assert partial.data["failure"] == {
@@ -185,9 +158,7 @@ def test_download_transcription_outputs_reports_partial_and_retries(
         resp(stream_data(b"first-retry")),
         resp(stream_data(b"second")),
     ]
-    retried = transcription_tools.download_transcription_results(
-        "job", "results", overwrite=True
-    )
+    retried = transcription_tools.download_transcription_results("job", "results", overwrite=True)
 
     assert retried.count == 2
     assert Path(retried.data[0]["local_path"]).read_bytes() == b"first-retry"
@@ -205,12 +176,8 @@ def test_local_transcription_end_to_end(mock_clients, monkeypatch, tmp_path):
 
     mock_clients.object_storage.get_namespace.return_value = resp("namespace")
     mock_clients.object_storage.put_object.return_value = resp(None)
-    created_job = oci.ai_speech.models.TranscriptionJob(
-        id="job", lifecycle_state="ACCEPTED"
-    )
-    completed_job = oci.ai_speech.models.TranscriptionJob(
-        id="job", lifecycle_state="SUCCEEDED"
-    )
+    created_job = oci.ai_speech.models.TranscriptionJob(id="job", lifecycle_state="ACCEPTED")
+    completed_job = oci.ai_speech.models.TranscriptionJob(id="job", lifecycle_state="SUCCEEDED")
     mock_clients.speech.create_transcription_job.return_value = resp(created_job, status=202)
     monkeypatch.setattr(
         transcription_tools,
@@ -314,9 +281,7 @@ def test_local_transcription_async_and_failed(mock_clients, monkeypatch, tmp_pat
         )
 
 
-def test_local_transcription_cleans_upload_after_create_failure(
-    mock_clients, monkeypatch, tmp_path
-):
+def test_local_transcription_cleans_upload_after_create_failure(mock_clients, monkeypatch, tmp_path):
     audio = tmp_path / "audio.wav"
     audio.write_bytes(b"audio")
     monkeypatch.setenv("OCI_SPEECH_INPUT_ROOT", str(tmp_path))
@@ -363,8 +328,8 @@ def test_local_transcription_preserves_upload_after_unknown_create_outcome(
     audio.write_bytes(b"audio")
     monkeypatch.setenv("OCI_SPEECH_INPUT_ROOT", str(tmp_path))
     mock_clients.object_storage.put_object.return_value = resp(None)
-    mock_clients.speech.create_transcription_job.side_effect = (
-        oci.exceptions.RequestException("response lost")
+    mock_clients.speech.create_transcription_job.side_effect = oci.exceptions.RequestException(
+        "response lost"
     )
 
     result = transcription_tools.transcribe_local_file(
@@ -397,15 +362,11 @@ def test_local_transcription_preserves_upload_after_unknown_create_outcome(
     mock_clients.object_storage.delete_object.assert_not_called()
 
 
-def test_local_transcription_recovers_from_ambiguous_upload(
-    mock_clients, monkeypatch, tmp_path
-):
+def test_local_transcription_recovers_from_ambiguous_upload(mock_clients, monkeypatch, tmp_path):
     audio = tmp_path / "audio.wav"
     audio.write_bytes(b"audio")
     monkeypatch.setenv("OCI_SPEECH_INPUT_ROOT", str(tmp_path))
-    mock_clients.object_storage.put_object.side_effect = (
-        oci.exceptions.RequestException("connection lost")
-    )
+    mock_clients.object_storage.put_object.side_effect = oci.exceptions.RequestException("connection lost")
     result = transcription_tools.transcribe_local_file(
         str(audio),
         "compartment",
@@ -466,9 +427,7 @@ def test_local_transcription_does_not_overwrite_or_delete_existing_object(
     mock_clients.speech.create_transcription_job.assert_not_called()
 
 
-def test_local_transcription_surfaces_upload_when_cleanup_fails(
-    mock_clients, monkeypatch, tmp_path
-):
+def test_local_transcription_surfaces_upload_when_cleanup_fails(mock_clients, monkeypatch, tmp_path):
     audio = tmp_path / "audio.wav"
     audio.write_bytes(b"audio")
     monkeypatch.setenv("OCI_SPEECH_INPUT_ROOT", str(tmp_path))
@@ -521,22 +480,14 @@ def test_local_transcription_surfaces_upload_when_cleanup_fails(
     )
 
 
-def test_local_transcription_surfaces_post_create_download_failure(
-    mock_clients, monkeypatch, tmp_path
-):
+def test_local_transcription_surfaces_post_create_download_failure(mock_clients, monkeypatch, tmp_path):
     audio = tmp_path / "audio.wav"
     audio.write_bytes(b"audio")
     monkeypatch.setenv("OCI_SPEECH_INPUT_ROOT", str(tmp_path))
     mock_clients.object_storage.put_object.return_value = resp(None)
-    created = oci.ai_speech.models.TranscriptionJob(
-        id="job", lifecycle_state="ACCEPTED"
-    )
-    completed = oci.ai_speech.models.TranscriptionJob(
-        id="job", lifecycle_state="SUCCEEDED"
-    )
-    mock_clients.speech.create_transcription_job.return_value = resp(
-        created, status=202
-    )
+    created = oci.ai_speech.models.TranscriptionJob(id="job", lifecycle_state="ACCEPTED")
+    completed = oci.ai_speech.models.TranscriptionJob(id="job", lifecycle_state="SUCCEEDED")
+    mock_clients.speech.create_transcription_job.return_value = resp(created, status=202)
     monkeypatch.setattr(
         transcription_tools,
         "wait_for_job",
@@ -588,9 +539,7 @@ def test_local_transcription_surfaces_post_create_download_failure(
 def test_list_voices_and_synthesis(mock_clients, monkeypatch, tmp_path):
     monkeypatch.setenv("OCI_SPEECH_OUTPUT_ROOT", str(tmp_path))
     voice = oci.ai_speech.models.VoiceSummary(voice_id="voice")
-    mock_clients.speech_tts.list_voices.return_value = resp(
-        SimpleNamespace(items=[voice])
-    )
+    mock_clients.speech_tts.list_voices.return_value = resp(SimpleNamespace(items=[voice]))
     listed = tts_tools.list_voices(
         "compartment",
         model_name="TTS_1_STANDARD",
@@ -607,9 +556,7 @@ def test_list_voices_and_synthesis(mock_clients, monkeypatch, tmp_path):
         display_name="Amy",
     )
 
-    mock_clients.speech_tts.synthesize_speech.return_value = resp(
-        stream_data(b"audio"), status=200
-    )
+    mock_clients.speech_tts.synthesize_speech.return_value = resp(stream_data(b"audio"), status=200)
     standard = tts_tools.synthesize_speech(
         "hello",
         "compartment",
@@ -642,13 +589,9 @@ def test_list_voices_and_synthesis(mock_clients, monkeypatch, tmp_path):
     assert natural.data["output_format"] == "JSON"
 
     with pytest.raises(RuntimeError, match="only accepted"):
-        tts_tools.synthesize_speech(
-            "hello", "c", "v", "bad.mp3", language_code="en-US"
-        )
+        tts_tools.synthesize_speech("hello", "c", "v", "bad.mp3", language_code="en-US")
     with pytest.raises(RuntimeError, match="require output_format"):
-        tts_tools.synthesize_speech(
-            "hello", "c", "v", "bad.mp3", speech_mark_types=["WORD"]
-        )
+        tts_tools.synthesize_speech("hello", "c", "v", "bad.mp3", speech_mark_types=["WORD"])
 
 
 def test_ssml_validation_and_model_constraints(mock_clients, monkeypatch, tmp_path):
@@ -717,9 +660,7 @@ def test_customization_dataset_mapping():
         pronunciation_namespace_name="ns",
         pronunciation_bucket_name="bucket",
     )
-    assert mapped_audio.entity_list[0].entities[0].pronunciations[-1].audio.object_names == [
-        "mysql.wav"
-    ]
+    assert mapped_audio.entity_list[0].entities[0].pronunciations[-1].audio.object_names == ["mysql.wav"]
 
     storage = CustomizationDatasetInput(
         object_storage=ObjectStorageCustomizationInput(
@@ -729,10 +670,7 @@ def test_customization_dataset_mapping():
             object_names=["dataset.json"],
         )
     )
-    assert (
-        customization_tools.customization_dataset(storage).location_details.bucket_name
-        == "bucket"
-    )
+    assert customization_tools.customization_dataset(storage).location_details.bucket_name == "bucket"
 
     reused = CustomizationDatasetInput(
         inline=InlineCustomizationInput(
@@ -746,17 +684,12 @@ def test_customization_dataset_mapping():
         )
     )
     reused_mapping = customization_tools.customization_dataset(reused)
-    assert (
-        reused_mapping.entity_list[0].id
-        == "ocid1.aispeechcustomization.example"
-    )
+    assert reused_mapping.entity_list[0].id == "ocid1.aispeechcustomization.example"
     assert reused_mapping.entity_list[0].entities is None
 
 
 def test_customization_crud(mock_clients):
-    customization = oci.ai_speech.models.Customization(
-        id="customization", lifecycle_state="CREATING"
-    )
+    customization = oci.ai_speech.models.Customization(id="customization", lifecycle_state="CREATING")
     mock_clients.speech.create_customization.return_value = resp(customization)
     created = customization_tools.create_customization(
         "compartment",
@@ -771,15 +704,10 @@ def test_customization_crud(mock_clients):
     assert created.data["id"] == "customization"
 
     mock_clients.speech.get_customization.return_value = resp(customization)
-    assert (
-        customization_tools.get_customization("customization").data["id"]
-        == "customization"
-    )
+    assert customization_tools.get_customization("customization").data["id"] == "customization"
 
     summary = oci.ai_speech.models.CustomizationSummary(id="customization")
-    mock_clients.speech.list_customizations.return_value = resp(
-        SimpleNamespace(items=[summary])
-    )
+    mock_clients.speech.list_customizations.return_value = resp(SimpleNamespace(items=[summary]))
     listed = customization_tools.list_customizations(
         "compartment",
         lifecycle_state="ACTIVE",
@@ -821,19 +749,9 @@ def test_customization_crud(mock_clients):
         )
 
     mock_clients.speech.delete_customization.return_value = resp(None, status=204)
-    assert (
-        customization_tools.delete_customization(
-            "customization", if_match="etag"
-        ).status
-        == 204
-    )
+    assert customization_tools.delete_customization("customization", if_match="etag").status == 204
     mock_clients.speech.change_customization_compartment.return_value = resp(None, status=202)
-    assert (
-        customization_tools.change_customization_compartment(
-            "customization", "new"
-        ).status
-        == 202
-    )
+    assert customization_tools.change_customization_compartment("customization", "new").status == 202
 
 
 def test_notification_setup(mock_clients):
@@ -874,9 +792,7 @@ def test_notification_setup(mock_clients):
             "c", "r", topic_id="topic", subscription_protocol="EMAIL"
         )
     with pytest.raises(ValueError, match="must not be empty"):
-        extras_tools.setup_transcription_notifications(
-            "c", "r", topic_id="topic", event_types=[]
-        )
+        extras_tools.setup_transcription_notifications("c", "r", topic_id="topic", event_types=[])
 
 
 def test_notification_partial_failure(mock_clients, caplog):

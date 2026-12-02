@@ -61,17 +61,12 @@ def validate_transcription_options(
         raise ValueError("whisper_prompt is supported only by Whisper-family models.")
     if is_whisper:
         if not punctuation_enabled:
-            raise ValueError(
-                "punctuation_enabled must be true for Whisper-family models."
-            )
+            raise ValueError("punctuation_enabled must be true for Whisper-family models.")
         if language_code != "auto" and not (
-            language_code.isalpha()
-            and language_code.islower()
-            and len(language_code) in {2, 3}
+            language_code.isalpha() and language_code.islower() and len(language_code) in {2, 3}
         ):
             raise ValueError(
-                "Whisper-family language_code must be 'auto' or a lowercase "
-                "language-only code such as 'en'."
+                "Whisper-family language_code must be 'auto' or a lowercase language-only code such as 'en'."
             )
 
 
@@ -87,10 +82,7 @@ def _cleanup_uploaded_input(
         return {
             "attempted": False,
             "succeeded": False,
-            "reason": (
-                "Upload ownership was not established, so no Object Storage "
-                "object was deleted."
-            ),
+            "reason": ("Upload ownership was not established, so no Object Storage object was deleted."),
         }
     try:
         response = clients.object_storage.delete_object(
@@ -190,9 +182,7 @@ def transcription_model(
 def normalization(punctuation_enabled: bool, profanity_mode: str | None) -> Any:
     filters = []
     if profanity_mode:
-        filters.append(
-            oci.ai_speech.models.ProfanityTranscriptionFilter(mode=profanity_mode)
-        )
+        filters.append(oci.ai_speech.models.ProfanityTranscriptionFilter(mode=profanity_mode))
     return oci.ai_speech.models.TranscriptionNormalization(
         is_punctuation_enabled=punctuation_enabled,
         filters=filters,
@@ -236,9 +226,7 @@ def create_transcription_job(
     freeform_tags: dict[str, str] | None = None,
 ) -> OperationResult:
     """Create a transcription job for media already in Object Storage."""
-    validate_transcription_options(
-        model_type, language_code, whisper_prompt, punctuation_enabled
-    )
+    validate_transcription_options(model_type, language_code, whisper_prompt, punctuation_enabled)
     details = oci.ai_speech.models.CreateTranscriptionJobDetails(
         compartment_id=compartment_id,
         display_name=display_name,
@@ -329,9 +317,7 @@ def update_transcription_job(
     kwargs = {"if_match": if_match} if if_match else {}
     return call_oci(
         "update_transcription_job",
-        lambda: get_clients().speech.update_transcription_job(
-            transcription_job_id, details, **kwargs
-        ),
+        lambda: get_clients().speech.update_transcription_job(transcription_job_id, details, **kwargs),
     )
 
 
@@ -343,9 +329,7 @@ def delete_transcription_job(
     kwargs = {"if_match": if_match} if if_match else {}
     return call_oci(
         "delete_transcription_job",
-        lambda: get_clients().speech.delete_transcription_job(
-            transcription_job_id, **kwargs
-        ),
+        lambda: get_clients().speech.delete_transcription_job(transcription_job_id, **kwargs),
     )
 
 
@@ -362,14 +346,10 @@ def change_transcription_job_compartment(
     compartment_id: str,
 ) -> OperationResult:
     """Move a transcription job to another compartment."""
-    details = oci.ai_speech.models.ChangeTranscriptionJobCompartmentDetails(
-        compartment_id=compartment_id
-    )
+    details = oci.ai_speech.models.ChangeTranscriptionJobCompartmentDetails(compartment_id=compartment_id)
     return call_oci(
         "change_transcription_job_compartment",
-        lambda: get_clients().speech.change_transcription_job_compartment(
-            transcription_job_id, details
-        ),
+        lambda: get_clients().speech.change_transcription_job_compartment(transcription_job_id, details),
     )
 
 
@@ -400,9 +380,7 @@ def get_transcription_task(
     """Get a task in a transcription job."""
     return call_oci(
         "get_transcription_task",
-        lambda: get_clients().speech.get_transcription_task(
-            transcription_job_id, transcription_task_id
-        ),
+        lambda: get_clients().speech.get_transcription_task(transcription_job_id, transcription_task_id),
     )
 
 
@@ -413,9 +391,7 @@ def cancel_transcription_task(
     """Cancel an unfinished task in a transcription job."""
     return call_oci(
         "cancel_transcription_task",
-        lambda: get_clients().speech.cancel_transcription_task(
-            transcription_job_id, transcription_task_id
-        ),
+        lambda: get_clients().speech.cancel_transcription_task(transcription_job_id, transcription_task_id),
     )
 
 
@@ -433,8 +409,7 @@ def wait_for_job(
             return response
         if time.monotonic() >= deadline:
             raise TimeoutError(
-                f"Timed out waiting for transcription job {transcription_job_id}; "
-                f"last state was {state}."
+                f"Timed out waiting for transcription job {transcription_job_id}; last state was {state}."
             )
         time.sleep(poll_interval_seconds)
 
@@ -453,9 +428,7 @@ def download_job_outputs(
     while len(task_summaries) < 100:
         if page:
             if page in visited_pages:
-                raise ValueError(
-                    "OCI returned a repeated transcription-task page token."
-                )
+                raise ValueError("OCI returned a repeated transcription-task page token.")
             visited_pages.add(page)
         remaining = 100 - len(task_summaries)
         kwargs = {"limit": remaining}
@@ -464,10 +437,7 @@ def download_job_outputs(
         response = speech.list_transcription_tasks(transcription_job_id, **kwargs)
         returned = page_items(response.data)
         if len(returned) > remaining:
-            raise ValueError(
-                "OCI returned more transcription tasks than the documented "
-                "100-task job limit."
-            )
+            raise ValueError("OCI returned more transcription tasks than the documented 100-task job limit.")
         task_summaries.extend(returned)
         page = response_header(response, "opc-next-page")
         if not page:
@@ -509,9 +479,7 @@ def download_job_outputs(
                         "object_name": object_name,
                         "local_path": str(destination),
                         "bytes": byte_count,
-                        "opc_request_id": response_header(
-                            object_response, "opc-request-id"
-                        ),
+                        "opc_request_id": response_header(object_response, "opc-request-id"),
                     }
                 )
         except Exception as error:
@@ -527,9 +495,7 @@ def download_transcription_results(
     """Download successful task outputs to a contained local directory."""
     directory = output_directory or f"transcriptions/{transcription_job_id}"
     try:
-        downloaded = download_job_outputs(
-            transcription_job_id, directory, overwrite=overwrite
-        )
+        downloaded = download_job_outputs(transcription_job_id, directory, overwrite=overwrite)
         return OperationResult(
             operation="download_transcription_results",
             data=downloaded,
@@ -594,20 +560,14 @@ def transcribe_local_file(
 ) -> OperationResult:
     """Upload a local media file, transcribe it, and optionally download results."""
     try:
-        validate_transcription_options(
-            model_type, language_code, whisper_prompt, punctuation_enabled
-        )
+        validate_transcription_options(model_type, language_code, whisper_prompt, punctuation_enabled)
         source = validate_media_input(local_path)
         clients = get_clients()
         namespace = namespace_name
         if not namespace:
-            namespace_response = clients.object_storage.get_namespace(
-                compartment_id=compartment_id
-            )
+            namespace_response = clients.object_storage.get_namespace(compartment_id=compartment_id)
             namespace = namespace_response.data
-        object_name = input_object_name or (
-            f"oci-speech-mcp/inputs/{uuid.uuid4().hex}/{source.name}"
-        )
+        object_name = input_object_name or (f"oci-speech-mcp/inputs/{uuid.uuid4().hex}/{source.name}")
         if object_name.startswith("/") or ".." in Path(object_name).parts:
             raise ValueError("input_object_name must be a relative Object Storage name.")
         prefix = output_prefix or f"oci-speech-mcp/outputs/{uuid.uuid4().hex}/"
@@ -743,9 +703,7 @@ def transcribe_local_file(
                     upload_data,
                     job=job,
                     status=getattr(create_response, "status", None),
-                    opc_request_id=response_header(
-                        create_response, "opc-request-id"
-                    ),
+                    opc_request_id=response_header(create_response, "opc-request-id"),
                     notes=[
                         *notes,
                         "Waiting for the job failed. Use the returned job ID to "
@@ -769,9 +727,7 @@ def transcribe_local_file(
                         job=completed_response.data,
                         downloads=download_error.downloads,
                         status=getattr(create_response, "status", None),
-                        opc_request_id=response_header(
-                            create_response, "opc-request-id"
-                        ),
+                        opc_request_id=response_header(create_response, "opc-request-id"),
                         notes=[
                             *notes,
                             "Downloading job outputs stopped after partial progress. "
@@ -787,9 +743,7 @@ def transcribe_local_file(
                         upload_data,
                         job=completed_response.data,
                         status=getattr(create_response, "status", None),
-                        opc_request_id=response_header(
-                            create_response, "opc-request-id"
-                        ),
+                        opc_request_id=response_header(create_response, "opc-request-id"),
                         notes=[
                             *notes,
                             "Downloading job outputs failed. Use the returned job ID "

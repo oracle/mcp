@@ -50,9 +50,7 @@ def _sensitive_roots() -> tuple[Path, ...]:
 def validate_media_input(path_value: str) -> Path:
     root_value = os.getenv("OCI_SPEECH_INPUT_ROOT")
     if not root_value:
-        raise ValueError(
-            "Local-file transcription requires OCI_SPEECH_INPUT_ROOT to be configured."
-        )
+        raise ValueError("Local-file transcription requires OCI_SPEECH_INPUT_ROOT to be configured.")
     root = Path(root_value).expanduser().resolve(strict=True)
     if not root.is_dir():
         raise ValueError("OCI_SPEECH_INPUT_ROOT must resolve to a directory.")
@@ -73,9 +71,7 @@ def validate_media_input(path_value: str) -> Path:
 def output_root() -> Path:
     configured = os.getenv("OCI_SPEECH_OUTPUT_ROOT")
     root = (
-        Path(configured).expanduser()
-        if configured
-        else Path.home() / ".oci-speech-mcp" / "outputs"
+        Path(configured).expanduser() if configured else Path.home() / ".oci-speech-mcp" / "outputs"
     ).resolve()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root
@@ -91,9 +87,7 @@ def safe_output_path(relative_name: str, *, overwrite: bool = False) -> Path:
         raise ValueError("The output path must remain inside OCI_SPEECH_OUTPUT_ROOT.")
     candidate.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if candidate.exists() and not overwrite:
-        raise FileExistsError(
-            f"Output already exists: {candidate.name}. Set overwrite=true to replace it."
-        )
+        raise FileExistsError(f"Output already exists: {candidate.name}. Set overwrite=true to replace it.")
     return candidate
 
 

@@ -40,7 +40,5 @@ def register_prompts(mcp: FastMCP) -> None:
     )(synthesize_narration_prompt)
     mcp.prompt(
         name="customize_tts_with_ssml",
-        description=(
-            "Turn supplied text and delivery goals into supported OCI Speech SSML."
-        ),
+        description=("Turn supplied text and delivery goals into supported OCI Speech SSML."),
     )(customize_tts_with_ssml_prompt)

@@ -28,9 +28,7 @@ CustomizationName = Annotated[
 
 def validate_customization_name(value: str, field_name: str) -> None:
     if re.fullmatch(CUSTOMIZATION_NAME_PATTERN, value) is None:
-        raise ValueError(
-            f"{field_name} may contain only letters, digits, dashes, and underscores."
-        )
+        raise ValueError(f"{field_name} may contain only letters, digits, dashes, and underscores.")
 
 
 def customization_dataset(
@@ -55,8 +53,7 @@ def customization_dataset(
         entities = []
         for entity in entity_list.entities:
             pronunciations = [
-                oci.ai_speech.models.Pronunciation(sounds_like=value)
-                for value in entity.sounds_like
+                oci.ai_speech.models.Pronunciation(sounds_like=value) for value in entity.sounds_like
             ]
             if entity.audio_object_names:
                 if not pronunciation_namespace_name or not pronunciation_bucket_name:
@@ -106,8 +103,7 @@ def dataset_notes(dataset: CustomizationDatasetInput) -> list[str]:
             f"The request contains {populated} populated and {referenced} reused entity lists.",
         ]
     return [
-        "A single populated entity list without reference examples creates a reusable "
-        "entity customization."
+        "A single populated entity list without reference examples creates a reusable entity customization."
     ]
 
 
@@ -244,9 +240,7 @@ def update_customization(
     kwargs = {"if_match": if_match} if if_match else {}
     return call_oci(
         "update_customization",
-        lambda: get_clients().speech.update_customization(
-            customization_id, details, **kwargs
-        ),
+        lambda: get_clients().speech.update_customization(customization_id, details, **kwargs),
         notes=dataset_notes(dataset) if dataset else None,
     )
 
@@ -268,14 +262,10 @@ def change_customization_compartment(
     compartment_id: str,
 ) -> OperationResult:
     """Move a Speech customization to another compartment."""
-    details = oci.ai_speech.models.ChangeCustomizationCompartmentDetails(
-        compartment_id=compartment_id
-    )
+    details = oci.ai_speech.models.ChangeCustomizationCompartmentDetails(compartment_id=compartment_id)
     return call_oci(
         "change_customization_compartment",
-        lambda: get_clients().speech.change_customization_compartment(
-            customization_id, details
-        ),
+        lambda: get_clients().speech.change_customization_compartment(customization_id, details),
     )
 
 

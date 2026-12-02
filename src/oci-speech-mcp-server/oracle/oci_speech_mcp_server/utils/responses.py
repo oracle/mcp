@@ -83,8 +83,7 @@ def raise_safe(operation: str, error: Exception) -> None:
     if isinstance(error, OSError):
         details = safe_error_details(error)
         raise RuntimeError(
-            f"{operation} failed with local I/O error "
-            f"{details['errno_name']} (errno {details['errno']})."
+            f"{operation} failed with local I/O error {details['errno_name']} (errno {details['errno']})."
         ) from None
     if isinstance(error, ValueError):
         raise RuntimeError(f"{operation} failed: {error}") from None
@@ -150,10 +149,7 @@ def list_oci(
             if not page:
                 break
         if page:
-            notes.append(
-                "The result reached max_items; pass next_page with the same filters "
-                "to continue."
-            )
+            notes.append("The result reached max_items; pass next_page with the same filters to continue.")
         return OperationResult(
             operation=operation,
             data=to_dict(items),

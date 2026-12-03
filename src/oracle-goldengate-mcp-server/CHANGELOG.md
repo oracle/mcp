@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.0.0
+
 ### Breaking Changes
 
 - Process names now follow the GoldenGate REST naming pattern (one to eight uppercase letters, digits, underscore or dollar sign, with no leading digit). Two-character trail names accept alphanumeric characters only.

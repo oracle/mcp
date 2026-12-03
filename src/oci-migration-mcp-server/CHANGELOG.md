@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.1.0
+
 ### Changed
 
 - Updated the stdio and Streamable HTTP server to FastMCP 4.2.2.

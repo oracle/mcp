@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.0
+
 ### Changed
 
 - Updated the stdio server to FastMCP 4.2.2.

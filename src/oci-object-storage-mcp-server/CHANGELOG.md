@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.0
+
 ### Breaking Changes
 
 - `get_object` returns `ObjectContent` instead of `ObjectSummary`, with object

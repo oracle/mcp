@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.0
+
 ### Security
 
 - Validate Data API short IDs, regions, and request hosts before sending bearer tokens. Restrict ORDS token minting and configuration to Oracle IAM identity-domain hosts, and explicitly disable redirects on these credential-bearing requests.

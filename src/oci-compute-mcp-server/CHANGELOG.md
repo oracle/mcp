@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.2.0
+
 ### Changed
 
 - Upgraded the Compute server to FastMCP 4.2.2 for stdio and streaming HTTP.

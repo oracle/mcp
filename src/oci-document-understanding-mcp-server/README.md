@@ -33,7 +33,7 @@ For local wheel testing:
 uvx \
   --python 3.13 \
   --no-python-downloads \
-  --from ./dist/oracle_oci_document_understanding_mcp_server-0.2.0-py3-none-any.whl \
+  --from ./dist/oracle_oci_document_understanding_mcp_server-1.0.0-py3-none-any.whl \
   oracle.oci-document-understanding-mcp-server
 ```
 

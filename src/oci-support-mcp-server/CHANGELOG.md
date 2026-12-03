@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.1.0
+
 ### Changed
 
 - Upgraded the MCP runtime to FastMCP 4.2.2 for stdio and Streamable HTTP.

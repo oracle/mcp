@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.1.0
+
 ### Changed
 
 - Upgraded the MCP runtime to FastMCP 4.2.2. Tool listings now include display titles.

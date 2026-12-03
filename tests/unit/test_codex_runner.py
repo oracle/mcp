@@ -17,6 +17,7 @@ import threading
 import tomllib
 import time
 from contextlib import ExitStack
+from unittest.mock import Mock, call as mock_call
 
 import pytest
 from behave.parser import parse_feature, parse_file
@@ -361,6 +362,50 @@ def test_discovery_timeout_reaps_process(tmp_path):
         codex_runner.discover_mcp_catalog(session, timeout=1)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pid_file.read_text()), 0)
+
+
+def test_cleanup_reaps_exited_leader_before_retrying_permission_error(monkeypatch):
+    proc = Mock(spec=subprocess.Popen, pid=12345)
+    proc.poll.return_value = 0
+    proc.wait.return_value = 0
+    killpg = Mock(side_effect=[PermissionError("exited leader"), None, None])
+    operations = Mock()
+    operations.attach_mock(killpg, "killpg")
+    operations.attach_mock(proc.poll, "poll")
+    operations.attach_mock(proc.wait, "wait")
+    monkeypatch.setattr(codex_runner.os, "killpg", killpg)
+
+    codex_runner.stop_process_group(proc)
+
+    assert operations.mock_calls == [
+        mock_call.killpg(12345, signal.SIGTERM),
+        mock_call.poll(),
+        mock_call.killpg(12345, signal.SIGTERM),
+        mock_call.wait(timeout=2),
+        mock_call.killpg(12345, signal.SIGKILL),
+        mock_call.wait(),
+    ]
+
+
+def test_cleanup_propagates_permission_error_for_running_leader(monkeypatch):
+    proc = Mock(spec=subprocess.Popen, pid=12345)
+    proc.poll.return_value = None
+    error = PermissionError("running leader")
+    killpg = Mock(side_effect=error)
+    operations = Mock()
+    operations.attach_mock(killpg, "killpg")
+    operations.attach_mock(proc.poll, "poll")
+    operations.attach_mock(proc.wait, "wait")
+    monkeypatch.setattr(codex_runner.os, "killpg", killpg)
+
+    with pytest.raises(PermissionError) as raised:
+        codex_runner.stop_process_group(proc)
+
+    assert raised.value is error
+    assert operations.mock_calls == [
+        mock_call.killpg(12345, signal.SIGTERM),
+        mock_call.poll(),
+    ]
 
 
 def test_translation_preserves_cwd_substitutions_and_disabled_servers(tmp_path):

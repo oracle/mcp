@@ -236,7 +236,14 @@ def isolated_session(
 def stop_process_group(proc):
     """Reap the leader and kill remaining descendants, even after the leader exits."""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except PermissionError:
+            # macOS can reject signalling a group whose only member is a zombie.
+            # Reap the exited leader, then retry so surviving children still get TERM.
+            if proc.poll() is None:
+                raise
+            os.killpg(proc.pid, signal.SIGTERM)
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:

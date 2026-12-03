@@ -316,6 +316,53 @@ def test_catalog_session_skips_inference_credentials(tmp_path, monkeypatch):
         assert not (Path(session.env["CODEX_HOME"]) / "auth.json").exists()
 
 
+@pytest.mark.parametrize(
+    "response,diagnostic",
+    [
+        ("sys.exit(0)", "closed before returning"),
+        ("print('invalid-json', flush=True)", "Invalid Codex app-server"),
+        ("print(json.dumps({'id': 1, 'error': {'code': -32603}}), flush=True)", "rejected"),
+        ("print('[]', flush=True)", "Invalid Codex app-server"),
+        (
+            "print(json.dumps({'id': 1, 'result': {}}), flush=True)\n"
+            "sys.stdin.readline()\nsys.stdin.readline()\n"
+            "row = {'name': 'compute', 'tools': {}}\n"
+            "print(json.dumps({'id': 2, 'result': {'data': [row, row]}}), flush=True)",
+            "duplicate",
+        ),
+        (
+            "print(json.dumps({'id': 1, 'result': {}}), flush=True)\n"
+            "sys.stdin.readline()\nsys.stdin.readline()\n"
+            "print(json.dumps({'id': 2, 'result': {'data': [], 'nextCursor': 'page-2'}}), flush=True)",
+            "incomplete",
+        ),
+    ],
+)
+def test_discovery_protocol_failures(tmp_path, response, diagnostic):
+    executable = tmp_path / "codex"
+    executable.write_text(f"#!{sys.executable}\nimport json, sys\nsys.stdin.readline()\n{response}\n")
+    executable.chmod(0o700)
+    session = codex_runner.Session([str(executable)], os.environ.copy(), tmp_path, {"compute": {}})
+    with pytest.raises(CodexError, match=diagnostic):
+        codex_runner.discover_mcp_catalog(session, timeout=5)
+
+
+def test_discovery_timeout_reaps_process(tmp_path):
+    executable = tmp_path / "codex"
+    pid_file = tmp_path / "pid"
+    executable.write_text(
+        f"#!{sys.executable}\nimport os, signal, sys\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "sys.stdin.readline()\nsignal.pause()\n"
+    )
+    executable.chmod(0o700)
+    session = codex_runner.Session([str(executable)], os.environ.copy(), tmp_path, {"compute": {}})
+    with pytest.raises(CodexError, match="timed out"):
+        codex_runner.discover_mcp_catalog(session, timeout=1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+
+
 def test_translation_preserves_cwd_substitutions_and_disabled_servers(tmp_path):
     path = host_file(
         tmp_path,
@@ -873,6 +920,35 @@ def test_operation_outcomes_reject_unrelated_success(operation_steps, server, fu
     result = parse_events(events(call("unrelated_lookup"), MESSAGE), {"compute"})
     with pytest.raises(AssertionError, match=tool):
         operation_steps[server][function](SimpleNamespace(result=result))
+
+
+@pytest.mark.parametrize("function,tool", [
+    ("step_impl_list_agent_command_executions", "list_instance_agent_command_executions"),
+    ("step_impl_get_agent_command_execution_details", "run_instance_agent_command"),
+])
+@pytest.mark.parametrize("case", ["valid", "missing", "reversed", "wrong_id", "wrong_server", "failed_listing"])
+def test_instance_agent_requires_compute_id_chain(operation_steps, function, tool, case):
+    compute = "oracle-oci-compute-mcp-server"
+    agent = "oracle-oci-compute-instance-agent-mcp-server"
+    listing = call(server=compute)
+    operation = call(tool, server=agent, arguments={"instance_id": "ocid1.instance.mock"})
+    if case == "wrong_id":
+        operation["arguments"]["instance_id"] = "ocid1.instance.other"
+    if case == "wrong_server":
+        listing["server"] = agent
+    if case == "failed_listing":
+        listing.update(status="failed", result=None, error={"message": "failed"})
+    calls = [operation] if case == "missing" else [listing, operation]
+    if case == "reversed":
+        calls.reverse()
+    answer = {"type": "agent_message", "text": "instance agent command executions succeeded"}
+    result = parse_events(events(*calls, answer), {compute, agent})
+    step = operation_steps["compute-instance-agent"][function]
+    if case == "valid":
+        step(SimpleNamespace(result=result))
+    else:
+        with pytest.raises(AssertionError, match="Compute listing"):
+            step(SimpleNamespace(result=result))
 
 
 @pytest.mark.parametrize(

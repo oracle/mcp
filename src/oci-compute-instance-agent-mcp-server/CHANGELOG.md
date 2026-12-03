@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.1.0
+
 ### Changed
 
 - Migrated the MCP runtime to FastMCP 4.2.2 for stdio and streaming HTTP. Tool listings include display titles.

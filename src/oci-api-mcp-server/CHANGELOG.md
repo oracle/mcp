@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-### Breaking Changes
-
-- Require FastMCP 4.2.2 and `oracle-mcp-common>=0.3.0,<0.4.0`.
+## 2.3.0
 
 ### Changed
+
+- Require FastMCP 4.2.6 and `oracle-mcp-common>=0.3.0,<0.4.0`.
 
 - Update locked dnspython to 2.9.2.
 

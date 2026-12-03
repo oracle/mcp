@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.0
+
 ### Changed
 
 - Updated the script, FastMCP launcher, and Alpine container to use FastMCP 4.2.2 from the package lockfile.

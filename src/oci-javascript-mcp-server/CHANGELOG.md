@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0
+
 ### Breaking Changes
 
 - Mark failed `run_javascript` executions with MCP `isError: true` while retaining

@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-### Breaking Changes
+## 2.4.0
+
+### Changed
 
 - Require FastMCP 4.2.2 and `oracle-mcp-common>=0.3.0,<0.4.0` for the
   FastMCP 4 runtime and shared authentication integration.
-
-### Changed
 
 - Update locked dnspython to 2.9.2.
 

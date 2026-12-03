@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.1.0
+
 ### Changed
 
 - Run Data Studio on FastMCP 4.2.2 with the existing stdio and streamable HTTP interfaces.

@@ -1,6 +1,6 @@
 [project]
 name = "oracle.oci-recovery-mcp-server"
-version = "3.1.0"
+version = "3.2.0"
 description = "OCI Recovery Service MCP server"
 readme = "README.md"
 requires-python = ">=3.13"

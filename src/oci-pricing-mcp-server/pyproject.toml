@@ -1,6 +1,6 @@
 [project]
 name = "oracle.oci-pricing-mcp-server"
-version = "0.2.0"
+version = "0.3.0"
 description = "OCI Pricing MCP Server"
 readme = "README.md"
 license = "UPL-1.0"

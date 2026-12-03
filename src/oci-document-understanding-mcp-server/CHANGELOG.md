@@ -2,11 +2,11 @@
 
 ## [Unreleased]
 
-### Breaking Changes
-
-- Pin FastMCP to 4.2.2 and require `oracle-mcp-common>=0.3.0,<0.4.0`; FastMCP 3 and Common 0.2.x are no longer supported.
+## 1.0.0
 
 ### Changed
+
+- Pin FastMCP to 4.2.2 and require `oracle-mcp-common>=0.3.0,<0.4.0`; FastMCP 3 and Common 0.2.x are no longer supported.
 
 - Update locked dnspython to 2.9.2.
 

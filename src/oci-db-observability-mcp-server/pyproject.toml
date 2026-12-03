@@ -1,6 +1,6 @@
 [project]
 name = "oracle.oci-db-observability-mcp-server"
-version = "0.2.0"
+version = "1.0.0"
 description = "Unified Oracle Database Observability MCP server"
 readme = "README.md"
 requires-python = ">=3.13"

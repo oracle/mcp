@@ -1,14 +1,25 @@
 # End-to-End Tests for OCI MCP Servers
 
-These optional [Behave](https://behave.readthedocs.io/en/latest/) scenarios run real MCP server processes against mock OCI services. Codex CLI supplies the model interaction and MCP client loop. They require inference access, but do not require an OCI tenancy, Ollama, `ollama-mcp-bridge`, or the Python Codex SDK.
+These optional [Behave](https://behave.readthedocs.io/en/latest/) scenarios run real MCP server processes against mock OCI services. The general catalog smoke uses Codex app-server discovery. The prompt scenarios use Codex CLI and require inference access. Both use local mocks and synthetic OCI credentials.
 
 This is the CLI alternative for [oracle/mcp#570](https://github.com/oracle/mcp/issues/570). The SDK alternative will be evaluated independently from the same base; this implementation has no backend selector.
 
 ## Setup
 
 1. Install `uv` and [proto](https://moonrepo.dev/docs/proto/install), then run `proto install` from the repository root.
-2. Install [Codex CLI](https://developers.openai.com/codex/cli/) and authenticate with `codex login`, or supply `CODEX_API_KEY` securely in your environment. This runner was tested with **codex-cli 0.170.0** and **gpt-6.1-sol**. It requires that version's `--json`, `--ephemeral`, `--strict-config`, `--no-daemon`, MCP approval settings, and feature controls. An incompatible executable fails setup or configuration validation.
-3. Run `uv sync --project tests --locked`. Each enabled `uv` server in the host inventory is also synchronized with `uv sync --project <project> --locked --no-dev` at suite startup, using the driver's normal network settings before mock proxy injection. No server code or lockfile is upgraded.
+2. Install [Codex CLI](https://developers.openai.com/codex/cli/). For prompt scenarios, authenticate with `codex login` or supply `CODEX_API_KEY` securely in your environment. The runner was tested with **codex-cli 0.170.0** and **gpt-6.1-sol**. It uses that version's app-server discovery RPC, `exec --json`, `--ephemeral`, `--strict-config`, `--no-daemon`, MCP approval settings, and feature controls.
+3. Run `uv sync --project tests --locked`. On first use in a run, the driver prepares each selected `uv` project with `uv sync --project <project> --locked --no-dev` using its normal network settings. MCP processes use the mock proxy when they start.
+
+The general catalog smoke also starts DBTools, the JavaScript server, and the Java Database MCP Toolkit. Prepare their native launchers from the repository root before running `@mcp-catalog` or the full suite. This requires JDK 17+ and Maven 3.9+.
+
+```bash
+uv venv --python 3.13 src/dbtools-mcp-server/.venv
+uv pip sync --python src/dbtools-mcp-server/.venv/bin/python3 src/dbtools-mcp-server/requirements.txt
+moon run oci-javascript-mcp-server:compile
+mvn -f src/oracle-db-mcp-java-toolkit/pom.xml package
+```
+
+The JavaScript smoke uses the stdio server with its generated bindings. The Java toolkit exposes its JDBC log analyzer without a database connection. The documentation server builds a one-page synthetic index under its temporary home. Data Studio runs in viewer mode with the OS keyring disabled. GoldenGate validates startup against the loopback mock with dummy credentials.
 
 The runner supports macOS and Linux/POSIX process groups and `/usr/bin/env`. A headless OCI machine needs Python 3.13+, the repository tools, the Codex executable, and an existing supported OpenAI authentication/inference path with network access. It does not provision OCI infrastructure or use OCI Generative AI inference.
 
@@ -21,6 +32,14 @@ From the repository root:
 ```bash
 moon run root:e2e-tests
 moon run root:e2e-tests -- -n "List the compute instances"
+```
+
+Select the Compute feature, the Instance Agent feature, or the general catalog smoke with their tags:
+
+```bash
+moon run root:e2e-tests -- --tags '@mcp.oracle-oci-compute-mcp-server'
+moon run root:e2e-tests -- --tags '@mcp.oracle-oci-compute-instance-agent-mcp-server'
+moon run root:e2e-tests -- --tags '@mcp-catalog'
 ```
 
 Run the three representative smoke scenarios:
@@ -52,19 +71,21 @@ The old bridge `URL` and Ollama `MODEL` settings are no longer used. Model reaso
 
 `mcphost.json` remains the single server inventory. The runner translates enabled stdio entries into disposable Codex TOML. It supports `command`, string-array `args`, string-valued `env`, `cwd`, `type="stdio"`, `disabled`, and positive finite `timeout` (default 60 seconds for startup and each tool call). Unknown settings, transports, and environment substitutions are rejected. Disabled entries never launch. Server working directories, relative arguments and relative `PYTHONPATH` entries resolve from the host file's directory, or its explicit `cwd`.
 
-Only `${env:OCI_CONFIG_FILE}` and `${env:MOCK_OCI_PROXY}` are substituted, with values supplied by the trusted test driver. Put proxy and certificate overrides in each MCP entry's `env`; they apply to the server processes. MCP children receive an empty inherited environment plus explicitly configured test values, isolated `HOME`, `PATH`, and dependency-cache/runtime settings. They do not inherit provider keys or real OCI credential variables. Custom launcher commands must already have their dependencies installed; automatic preparation recognizes the inventory's `uv run --project <path> --locked --no-dev <entrypoint>` form.
+The test driver substitutes `${env:OCI_CONFIG_FILE}`, `${env:MOCK_OCI_PROXY}`, and `${env:MOCK_OCI_URL}`. Put proxy and certificate overrides in each MCP entry's `env`; they apply to the server processes. MCP children receive an empty inherited environment plus explicitly configured test values, isolated `HOME`, `PATH`, and dependency-cache/runtime settings. They do not inherit provider keys or real OCI credential variables. Custom launcher commands must already have their dependencies installed; automatic preparation recognizes the inventory's `uv run --project <path> --locked --no-dev <entrypoint>` form.
 
-Every scenario exposes all enabled inventory entries, preserving cross-service requests such as listing Compute instances before querying instance-agent executions.
+A scenario gets the same MCP catalog whether you select it by name, by tag, or through the full suite. `@mcp.<inventory-key>` declares the primary server and selects its scenarios. `@requires-mcp.<inventory-key>` adds a dependency to the catalog. The Instance Agent scenarios add Compute so they can list instances before querying Instance Agent. Selecting the Compute tag runs the Compute feature only.
+
+Every scenario must declare a primary server or `@mcp-catalog`. The general smoke uses `@mcp-catalog` to expose every enabled server and verifies that Codex discovers at least one tool from each. The default inventory covers every server package in the repository, including servers without operation scenarios. `MCP_HOST_FILE` replaces the inventory for the run. Every server named by a selected scenario must exist and be enabled in that inventory, and its launch settings must be valid.
 
 ## Execution and evidence
 
-Each independent scenario uses a fresh `codex exec --json` session in an empty temporary directory. Prompts travel through stdin and launch commands use argument arrays. The agent has a read-only sandbox with shell, web search, image-file inspection, browser/computer use, JavaScript/code execution, apps, plugins, memories and subagents disabled. It cannot read repository fixtures through a shell. MCP servers retain the mock endpoint patches in `mocks/sitecustomize.py`.
+Each prompt scenario uses a fresh `codex exec --json` session in an empty temporary directory. Prompts travel through stdin and launch commands use argument arrays. The agent has a read-only sandbox with shell, web search, image-file inspection, browser/computer use, JavaScript/code execution, apps, plugins, memories and subagents disabled. It cannot read repository fixtures through a shell. MCP servers retain the mock endpoint patches in `mocks/sitecustomize.py`.
 
 Only the disposable test MCP entries receive `default_tools_approval_mode="approve"`, allowing the suite's mock operations to run without interactive prompts. The configured global policy remains `on-request`; enterprise requirements still apply. No sandbox or approval bypass flags are used. CLI 0.170.0 internally defaults exec approvals to `never`; a managed policy can replace that with `on-request` and emit a startup warning. Those pre-turn warnings are reported separately. Required MCP initialization failures and failed turns fail the scenario. Failed tool attempts remain available as diagnostics; the agent may recover through a successful retry or another operation that fulfills the request.
 
 The runner records native final text, successful MCP calls with arguments/results, failed attempts, thread ID, token usage and invocation duration. It does not synthesize bridge HTTP responses. Every active operation outcome explicitly requires its corresponding successful MCP tool call or an explicitly accepted equivalent, followed by the existing response-content assertions. Compute's chained lookup must also use an exact ID returned by a successful listing and include it in the final answer. Failed attempts, resource reads and unrelated successful lookups cannot satisfy the requested-operation checks. Add a `require_call` or `require_chain` check when adding an operation outcome assertion.
 
-Inventory scenarios validate the required live startup/catalog and the existing tool-name assertions; the general inventory also checks all enabled server names. They do not require executing an operation merely to list capabilities.
+The general smoke queries Codex's `mcpServerStatus/list` RPC with the same isolated launch configuration as the prompt scenarios. It reports the tool count for each enabled server and fails if a server is missing, unexpected, or advertises zero tools. The smoke requires the Codex executable and prepared server runtimes. It runs without inference credentials and issues no tool calls.
 
 Codex's built-in MCP resource discovery and reads are recorded separately, including the synthetic `codex` server used for aggregate discovery. They can access only the configured catalog and cannot satisfy operation-call assertions. This supports server-provided guidance such as Monitoring's required MQL resource.
 
@@ -80,7 +101,7 @@ uv sync --project tests --locked --all-groups
 moon run root:lint
 ```
 
-`--no-capture --format pretty` shows per-scenario runtime/model identity, duration, usage, startup warnings, MCP operation names, and assertion failures. On failure:
+`--no-capture --format pretty` shows the selected server keys, runtime, model, duration, usage, startup warnings, MCP operation names, and assertion failures. On failure:
 
 - **Executable or authentication setup:** check `codex --version`, `codex login status`, and the documented authentication source. Do not paste credentials into logs.
 - **Dependency preparation or required MCP startup:** check the enabled host entry, its project lock, executable, relative paths and mock environment. All selected servers are required; an unavailable one cannot silently disappear from the catalog.

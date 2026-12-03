@@ -44,20 +44,53 @@ def termination_cleanup():
             signal.signal(signal.SIGTERM, previous)
 
 
-def translate_hosts(host_file, mock_config, child_home, proxy_url="http://127.0.0.1:5000"):
-    """Translate the existing stdio inventory, rejecting unsupported settings."""
+def load_hosts(host_file):
+    """Load the active inventory and its base directory for relative paths."""
     host_file = Path(host_file).resolve()
-    hosts = json.loads(host_file.read_text())
-    if set(hosts) != {"mcpServers"} or not isinstance(hosts["mcpServers"], dict):
+    inventory = json.loads(host_file.read_text())
+    if not isinstance(inventory, dict) or set(inventory) != {"mcpServers"} or not isinstance(inventory["mcpServers"], dict):
         raise CodexError("Host file must contain an mcpServers object")
-    translated = {}
-    for name, settings in hosts["mcpServers"].items():
+    hosts = inventory["mcpServers"]
+    for name, settings in hosts.items():
         if not re.fullmatch(r"[\w-]+", name) or not isinstance(settings, dict):
-            raise CodexError("Invalid MCP server name or settings")
+            raise CodexError(f"{name!r}: invalid MCP server name or settings")
         if type(settings.get("disabled", False)) is not bool:
             raise CodexError(f"{name}: disabled must be a boolean")
-        if settings.get("disabled", False):
-            continue
+    return host_file.parent, hosts
+
+
+def resolve_scenario_hosts(hosts, effective_tags, scenario_name):
+    """Select a scenario's enabled hosts in inventory order."""
+    primary = {tag.removeprefix("mcp.") for tag in effective_tags if tag.startswith("mcp.")}
+    required = {tag.removeprefix("requires-mcp.") for tag in effective_tags if tag.startswith("requires-mcp.")}
+    declared = primary | required
+    if not declared and "mcp-catalog" not in effective_tags:
+        raise CodexError(f"{scenario_name}: declare an MCP catalog with @mcp.<inventory-key> or @mcp-catalog")
+    if declared:
+        if "mcp-catalog" in effective_tags:
+            raise CodexError(f"{scenario_name}: @mcp-catalog conflicts with named servers {sorted(declared)}")
+        if len(primary) != 1:
+            raise CodexError(f"{scenario_name}: expected exactly one primary MCP server for {sorted(declared)}")
+        for name in sorted(declared):
+            if name not in hosts:
+                raise CodexError(f"{scenario_name}: MCP server {name!r} is missing from the host inventory")
+            if hosts[name].get("disabled", False):
+                raise CodexError(f"{scenario_name}: MCP server {name!r} is disabled in the host inventory")
+
+    selected = {
+        name: settings
+        for name, settings in hosts.items()
+        if not settings.get("disabled", False) and (not declared or name in declared)
+    }
+    if not selected:
+        raise CodexError(f"{scenario_name}: no enabled MCP servers")
+    return selected
+
+
+def translate_hosts(host_directory, hosts, mock_config, child_home, proxy_url="http://127.0.0.1:5000", *, mock_url=None):
+    """Translate selected stdio entries, rejecting unsupported launch settings."""
+    translated = {}
+    for name, settings in hosts.items():
         unknown = set(settings) - {"disabled", "timeout", "type", "command", "args", "env", "cwd"}
         if unknown or settings.get("type", "stdio") != "stdio":
             raise CodexError(f"{name}: only supported stdio settings may be translated")
@@ -70,7 +103,7 @@ def translate_hosts(host_file, mock_config, child_home, proxy_url="http://127.0.
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise CodexError(f"{name}: timeout must be positive and finite")
         cwd = settings.get("cwd", ".")
-        if not isinstance(cwd, str) or not (host_file.parent / cwd).is_dir():
+        if not isinstance(cwd, str) or not (host_directory / cwd).is_dir():
             raise CodexError(f"{name}: cwd must resolve to an existing directory")
         child_env = {
             "PATH": os.environ.get("PATH", os.defpath),
@@ -90,6 +123,8 @@ def translate_hosts(host_file, mock_config, child_home, proxy_url="http://127.0.
                 raise CodexError(f"{name}: invalid environment entry")
             value = value.replace("${env:OCI_CONFIG_FILE}", str(mock_config))
             value = value.replace("${env:MOCK_OCI_PROXY}", proxy_url)
+            if mock_url is not None:
+                value = value.replace("${env:MOCK_OCI_URL}", mock_url)
             if "${" in value:
                 raise CodexError(f"{name}: unsupported environment substitution in {key}")
             if key in {"HOME", "OCI_CONFIG_FILE"} and value != child_env[key]:
@@ -99,14 +134,12 @@ def translate_hosts(host_file, mock_config, child_home, proxy_url="http://127.0.
         translated[name] = {
             "command": "/usr/bin/env",
             "args": ["-i", *[f"{k}={v}" for k, v in child_env.items()], command, *args],
-            "cwd": str((host_file.parent / cwd).resolve()),
+            "cwd": str((host_directory / cwd).resolve()),
             "required": True,
             "default_tools_approval_mode": "approve",
             "startup_timeout_sec": timeout,
             "tool_timeout_sec": timeout,
         }
-    if not translated:
-        raise CodexError("No enabled MCP servers")
     return translated
 
 
@@ -119,7 +152,9 @@ class Session:
 
 
 @contextmanager
-def isolated_session(host_file, mock_config, model, proxy_url="http://127.0.0.1:5000"):
+def isolated_session(
+    host_directory, hosts, mock_config, model, proxy_url="http://127.0.0.1:5000", *, mock_url=None, catalog_only=False
+):
     """Create disposable configuration/auth; never copy personal servers or guidance."""
     source_home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
     with tempfile.TemporaryDirectory(prefix="mcp-codex-") as directory:
@@ -143,15 +178,16 @@ def isolated_session(host_file, mock_config, model, proxy_url="http://127.0.0.1:
             if os.environ.get(key) and os.environ[key] != proxy_url:
                 env[key] = os.environ[key]
         env.update(HOME=str(home), CODEX_HOME=str(codex_home))
-        if os.environ.get("CODEX_API_KEY"):
-            env["CODEX_API_KEY"] = os.environ["CODEX_API_KEY"]
-        elif (source_home / "auth.json").is_file():
-            target = codex_home / "auth.json"
-            target.touch(mode=0o600)
-            shutil.copyfile(source_home / "auth.json", target)
-        else:
-            raise CodexError("Run codex login with file credential storage, or set CODEX_API_KEY")
-        servers = translate_hosts(host_file, mock_config, home, proxy_url)
+        if not catalog_only:
+            if os.environ.get("CODEX_API_KEY"):
+                env["CODEX_API_KEY"] = os.environ["CODEX_API_KEY"]
+            elif (source_home / "auth.json").is_file():
+                target = codex_home / "auth.json"
+                target.touch(mode=0o600)
+                shutil.copyfile(source_home / "auth.json", target)
+            else:
+                raise CodexError("Run codex login with file credential storage, or set CODEX_API_KEY")
+        servers = translate_hosts(host_directory, hosts, mock_config, home, proxy_url, mock_url=mock_url)
         config = {
             "model": model,
             "approval_policy": "on-request",
@@ -200,7 +236,14 @@ def isolated_session(host_file, mock_config, model, proxy_url="http://127.0.0.1:
 def stop_process_group(proc):
     """Reap the leader and kill remaining descendants, even after the leader exits."""
     try:
-        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except PermissionError:
+            # macOS can reject signalling a group whose only member is a zombie.
+            # Reap the exited leader, then retry so surviving children still get TERM.
+            if proc.poll() is None:
+                raise
+            os.killpg(proc.pid, signal.SIGTERM)
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
@@ -265,6 +308,96 @@ def run_process(command, prompt, env, cwd, *, timeout=180, max_output=8 * 1024 *
             stop_process_group(proc)
             proc.stdout.close()
             proc.stderr.close()
+
+
+def discover_mcp_catalog(session, *, timeout=180):
+    """Use Codex's MCP discovery RPC without making an inference request."""
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise CodexError("Process timeout must be positive and finite")
+    command = [session.command[0], "app-server", "--strict-config", "--stdio"]
+    with termination_cleanup(), selectors.DefaultSelector() as selector:
+        try:
+            proc = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                cwd=session.cwd,
+                env=session.env,
+                bufsize=0,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise CodexError(f"Could not start Codex app server ({type(exc).__name__})") from None
+
+        buffer = bytearray()
+        total = 0
+        deadline = time.monotonic() + timeout
+
+        def receive(request_id):
+            nonlocal total
+            while True:
+                end = buffer.find(b"\n")
+                if end >= 0:
+                    message = json.loads(buffer[:end])
+                    del buffer[: end + 1]
+                    if message.get("id") == request_id:
+                        if "error" in message or not isinstance(message.get("result"), dict):
+                            raise CodexError("Codex app server rejected the MCP discovery request")
+                        return message["result"]
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise CodexError(f"Codex MCP discovery timed out after {timeout:g}s")
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    raise CodexError("Codex app server closed before returning MCP discovery results")
+                total += len(chunk)
+                if total > 8 * 1024 * 1024:
+                    raise CodexError("Codex MCP discovery output exceeded 8 MiB")
+                buffer.extend(chunk)
+
+        def send(message):
+            proc.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+
+        try:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "mcp-catalog-smoke", "version": "1"}}})
+            receive(1)
+            send({"method": "initialized"})
+            send({"id": 2, "method": "mcpServerStatus/list", "params": {"detail": "toolsAndAuthOnly", "limit": len(session.servers)}})
+            page = receive(2)
+        except OSError:
+            raise CodexError("Codex app server disconnected during MCP discovery") from None
+        except (AttributeError, ValueError):
+            raise CodexError("Invalid Codex app-server discovery response") from None
+        finally:
+            stop_process_group(proc)
+            proc.stdin.close()
+            proc.stdout.close()
+
+    rows = page.get("data")
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("name"), str) or not isinstance(row.get("tools"), dict)
+        for row in rows
+    ):
+        raise CodexError("Invalid Codex MCP server status list")
+    discovered = {row["name"]: len(row["tools"]) if row.get("toolsError") is None else 0 for row in rows}
+    if page.get("nextCursor") is not None or len(discovered) != len(rows):
+        raise CodexError("Codex returned an incomplete or duplicate MCP server status list")
+
+    expected = set(session.servers)
+    diagnostics = []
+    for label, names in (
+        ("Missing MCP servers", expected - discovered.keys()),
+        ("Unexpected MCP servers", discovered.keys() - expected),
+        ("No tools discovered", {name for name in expected & discovered.keys() if not discovered[name]}),
+    ):
+        if names:
+            diagnostics.append(f"{label}: {', '.join(sorted(names))}")
+    if diagnostics:
+        raise CodexError(". ".join(diagnostics))
+    return discovered
 
 
 @dataclass
@@ -415,21 +548,19 @@ def parse_events(output, servers):
     return CodexResult(texts[-1], calls, usage, thread_id, warnings, resource_calls, failed_calls)
 
 
-def prepare_environments(host_file):
-    """Sync inventory-owned uv projects before the mock proxy reaches server processes."""
-    host_file = Path(host_file).resolve()
-    prepared = set()
-    for settings in json.loads(host_file.read_text())["mcpServers"].values():
-        if settings.get("disabled", False) or Path(settings["command"]).name != "uv":
+def prepare_environments(host_directory, hosts, prepared):
+    """Sync selected uv projects once per run using the driver's network."""
+    for name, settings in hosts.items():
+        if Path(settings["command"]).name != "uv":
             continue
         args = settings.get("args", [])
-        if args[:2] != ["run", "--project"] or args[3:5] != ["--locked", "--no-dev"]:
-            raise CodexError("uv hosts must use run --project <path> --locked --no-dev <entrypoint>")
-        cwd = (host_file.parent / settings.get("cwd", ".")).resolve()
-        project = str((cwd / args[2]).resolve())
+        if len(args) < 6 or args[:2] != ["run", "--project"] or args[3:5] != ["--locked", "--no-dev"]:
+            raise CodexError(f"{name}: uv hosts must use run --project <path> --locked --no-dev <entrypoint>")
+        cwd = (host_directory / settings.get("cwd", ".")).resolve()
+        project = (cwd / args[2]).resolve()
         if project not in prepared:
             run_process(
-                [settings["command"], "sync", "--project", project, "--locked", "--no-dev"],
+                [settings["command"], "sync", "--project", str(project), "--locked", "--no-dev"],
                 "",
                 os.environ.copy(),
                 cwd,

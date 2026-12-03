@@ -353,6 +353,385 @@
         "REQUESTS_CA_BUNDLE": "",
         "CURL_CA_BUNDLE": ""
       }
+    },
+    "oracle-dbtools-mcp-server": {
+      "type": "stdio",
+      "command": "./.venv/bin/python3",
+      "args": [
+        "dbtools-mcp-server.py"
+      ],
+      "cwd": "../../../src/dbtools-mcp-server",
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-mysql-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/mysql-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.mysql_mcp_server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-api-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-api-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-api-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-cloud-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-cloud-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-cloud-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-database-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-database-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-database-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-db-observability-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-db-observability-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-db-observability-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-document-understanding-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-document-understanding-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-document-understanding-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-full-stack-disaster-recovery-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-full-stack-disaster-recovery-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-fsdr-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-iot-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-iot-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-iot-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-javascript-mcp-server": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "--no-node-snapshot",
+        "--experimental-strip-types",
+        "src/server.ts"
+      ],
+      "cwd": "../../../src/oci-javascript-mcp-server",
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-limits-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-limits-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-limits-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-load-balancer-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-load-balancer-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-load-balancer-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-opensearch-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-opensearch-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-opensearch-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-postgresql-runtime-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-postgresql-runtime-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-postgresql-runtime-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-pricing-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-pricing-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-pricing-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-recovery-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-recovery-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-recovery-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-speech-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-speech-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-speech-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oci-support-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oci-support-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oci-support-mcp-server"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True"
+      }
+    },
+    "oracle-oracle-data-studio-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oracle-data-studio-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.data-studio-mcp-server",
+        "--profile",
+        "viewer"
+      ],
+      "env": {
+        "HTTP_PROXY": "${env:MOCK_OCI_PROXY}",
+        "HTTPS_PROXY": "${env:MOCK_OCI_PROXY}",
+        "OCI_SDK_CERT_BUNDLE": "False",
+        "OCI_SKIP_SSL_VERIFICATION": "True",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring"
+      }
+    },
+    "oracle-oracle-db-doc-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oracle-db-doc-mcp-server",
+        "--locked",
+        "--no-dev",
+        "python3",
+        "run_db_doc_smoke.py"
+      ]
+    },
+    "oracle-oracle-db-mcp-java-toolkit": {
+      "type": "stdio",
+      "command": "java",
+      "args": [
+        "-DtoolSelection.enabled=jdbc-analyzer",
+        "-jar",
+        "target/oracle-db-mcp-toolkit-1.0.0.jar"
+      ],
+      "cwd": "../../../src/oracle-db-mcp-java-toolkit"
+    },
+    "oracle-oracle-goldengate-mcp-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "../../../src/oracle-goldengate-mcp-server",
+        "--locked",
+        "--no-dev",
+        "oracle.oracle-goldengate-mcp-server"
+      ],
+      "env": {
+        "OGG_BASE_URL": "${env:MOCK_OCI_URL}",
+        "OGG_USERNAME": "mock-user",
+        "OGG_PASSWORD": "mock-password"
+      }
     }
   }
 }

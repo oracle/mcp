@@ -3,6 +3,7 @@
 # https://oss.oracle.com/licenses/upl.
 
 
+@mcp.oracle-oci-identity-mcp-server
 Feature: OCI Identity MCP Server
   Scenario: List the identity tools available in the agent
     Given the mock OCI services are running

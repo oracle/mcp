@@ -2,6 +2,7 @@
 # Licensed under the Universal Permissive License v1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
+@mcp.oracle-oci-monitoring-mcp-server
 Feature: OCI Monitoring MCP Server
   Scenario: List the monitoring tools available in the agent
     Given the mock OCI services are running

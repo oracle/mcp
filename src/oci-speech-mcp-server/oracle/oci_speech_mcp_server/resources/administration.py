@@ -31,8 +31,9 @@ PREREQUISITES_GUIDE = """# Prerequisites
    access to `ai-service-speech-family`; local workflows also require access to
    the selected Object Storage buckets. Notification setup additionally
    requires Notifications topics/subscriptions and Events rules.
-3. Text-to-speech currently runs in `us-phoenix-1`; the server safely routes only
-   text-to-speech calls there. Other calls use the configured OCI region.
+3. All calls use the configured OCI region. For text-to-speech, set `OCI_REGION`
+   to a region listed in `speech://guides/text-to-speech` before invoking TTS
+   tools.
 4. For local transcription, set `OCI_SPEECH_INPUT_ROOT` to the only directory
    the server may read. Optionally set `OCI_SPEECH_OUTPUT_ROOT`; otherwise output
    goes to `~/.oci-speech-mcp/outputs`.
@@ -111,8 +112,9 @@ Current documented limits for every enabled region are:
   markup when SSML is used.
 - Live Transcribe: at most 10 concurrent sessions per tenancy. Request a limit
   increase through Oracle Support before designing for greater concurrency.
-- Text-to-speech availability: the service is currently limited to the
-  `us-phoenix-1` commercial region.
+- Text-to-speech is available in `us-ashburn-1`, `us-phoenix-1`,
+  `us-chicago-1`, `ap-mumbai-1`, `me-dubai-1`, `me-abudhabi-1`,
+  `ap-melbourne-1`, and `eu-frankfurt-1`.
 
 The local-file tool validates supported suffix, local containment, and the 2 GB
 size limit. It does not decode media to prove duration or audio format, so the

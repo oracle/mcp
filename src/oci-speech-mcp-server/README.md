@@ -10,8 +10,6 @@ client can plan a safe operation before invoking tools. Realtime Speech is
 documented as a client-side WebSocket integration; this server does not expose
 session tokens or keep WebSockets open across MCP calls.
 
-> This project is a reference implementation and is not intended for production use.
-
 ## Capabilities
 
 ### Tools
@@ -65,8 +63,9 @@ Read these with any MCP client that supports resources:
 - An OCI tenancy with OCI Speech enabled in the target region
 - An OCI SDK credential source described below
 - Object Storage access for transcription inputs and outputs
-- For text-to-speech, access to `us-phoenix-1`, where the API is currently
-  available
+- For text-to-speech, access to a supported region: `us-ashburn-1`,
+  `us-phoenix-1`, `us-chicago-1`, `ap-mumbai-1`, `me-dubai-1`,
+  `me-abudhabi-1`, `ap-melbourne-1`, or `eu-frankfurt-1`
 
 OCI service limits still apply. A transcription media file may be at most 2 GB
 or four hours, a job may include at most 100 tasks, and job metadata is retained
@@ -139,7 +138,7 @@ Once the package is published, the minimal configuration is:
   "mcpServers": {
     "oracle-oci-speech": {
       "command": "uvx",
-      "args": ["oracle.oci-speech-mcp-server@1.0.0"],
+      "args": ["oracle.oci-speech-mcp-server@1.0.1"],
       "env": {
         "OCI_CONFIG_PROFILE": "<profile_name>",
         "OCI_REGION": "<speech_region>",
@@ -238,10 +237,13 @@ by the tenancy. Always verify current model and language availability in the
 
 ## Text-to-speech
 
-Call `list_voices` to select a voice, then `synthesize_speech`. The server routes
-only these calls to `us-phoenix-1` and writes streamed output locally using the
-same private, atomic file handling as transcription downloads. Supported formats
-are MP3, PCM, OGG, and JSON. JSON is intended for WORD and SENTENCE speech marks.
+Call `list_voices` to select a voice, then `synthesize_speech`. Text-to-speech
+uses the configured `OCI_REGION`, which must be one of `us-ashburn-1`,
+`us-phoenix-1`, `us-chicago-1`, `ap-mumbai-1`, `me-dubai-1`,
+`me-abudhabi-1`, `ap-melbourne-1`, or `eu-frankfurt-1`. Output is streamed
+locally using the same private, atomic file handling as transcription downloads.
+Supported formats are MP3, PCM, OGG, and JSON. JSON is intended for WORD and
+SENTENCE speech marks.
 `TTS_1_STANDARD` accepts a voice; `TTS_2_NATURAL` additionally accepts a language
 code. Input can be plain text or SSML.
 

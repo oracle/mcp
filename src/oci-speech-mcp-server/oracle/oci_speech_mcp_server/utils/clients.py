@@ -13,15 +13,14 @@ from oracle_mcp_common import build_auth_context
 
 from .. import __project__, __version__
 
-TTS_REGION = "us-phoenix-1"
 USER_AGENT_NAME = __project__.split("oracle.", 1)[1].removesuffix("-server")
 ADDITIONAL_USER_AGENT = f"{USER_AGENT_NAME}/{__version__}"
 
 
 @dataclass(frozen=True)
 class Clients:
+    region: str
     speech: Any
-    speech_tts: Any
     object_storage: Any
     notifications: Any
     subscriptions: Any
@@ -39,15 +38,12 @@ def _client_kwargs(signer: Any) -> dict[str, Any]:
     return kwargs
 
 
-def _safe_config(config: dict[str, Any], *, region: str | None = None) -> dict[str, Any]:
-    result = {
+def _safe_config(config: dict[str, Any]) -> dict[str, Any]:
+    return {
         **config,
         "additional_user_agent": ADDITIONAL_USER_AGENT,
         "log_requests": False,
     }
-    if region is not None:
-        result["region"] = region
-    return result
 
 
 def get_clients() -> Clients:
@@ -60,11 +56,10 @@ def get_clients() -> Clients:
             return _clients
         context = build_auth_context()
         config = _safe_config(context.config)
-        tts_config = _safe_config(context.config, region=TTS_REGION)
         kwargs = _client_kwargs(context.signer)
         _clients = Clients(
+            region=config["region"],
             speech=oci.ai_speech.AIServiceSpeechClient(config, **kwargs),
-            speech_tts=oci.ai_speech.AIServiceSpeechClient(tts_config, **kwargs),
             object_storage=oci.object_storage.ObjectStorageClient(config, **kwargs),
             notifications=oci.ons.NotificationControlPlaneClient(config, **kwargs),
             subscriptions=oci.ons.NotificationDataPlaneClient(config, **kwargs),

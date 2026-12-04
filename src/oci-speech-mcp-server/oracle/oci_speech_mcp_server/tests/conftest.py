@@ -29,8 +29,8 @@ def response(data=None, *, headers=None, status=200):
 @pytest.fixture
 def mock_clients(monkeypatch):
     bundle = SimpleNamespace(
+        region="us-ashburn-1",
         speech=MagicMock(),
-        speech_tts=MagicMock(),
         object_storage=MagicMock(),
         notifications=MagicMock(),
         subscriptions=MagicMock(),

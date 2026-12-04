@@ -44,7 +44,7 @@ def test_all_auth_paths_apply_exact_user_agent(monkeypatch, auth_type, with_sign
     bundle = clients.get_clients()
     assert bundle is clients.get_clients()
     build.assert_called_once_with()
-    assert constructors[0].call_count == 2
+    assert constructors[0].call_count == 1
     expected_user_agent = f"oci-speech-mcp/{distribution_version(__project__)}"
     for constructor in constructors:
         for call in constructor.call_args_list:
@@ -56,15 +56,14 @@ def test_all_auth_paths_apply_exact_user_agent(monkeypatch, auth_type, with_sign
             else:
                 assert call.kwargs["signer"] is signer
 
-    speech_config = constructors[0].call_args_list[0].args[0]
-    tts_config = constructors[0].call_args_list[1].args[0]
-    assert speech_config["region"] == "eu-frankfurt-1"
-    assert tts_config["region"] == "us-phoenix-1"
+    assert bundle.region == "eu-frankfurt-1"
+    speech_config = constructors[0].call_args.args[0]
+    assert speech_config["region"] == bundle.region
 
 
 def test_client_helpers_and_reset(monkeypatch):
     assert clients.USER_AGENT_NAME == "oci-speech-mcp"
-    assert clients._safe_config({"region": "a"}, region="b")["region"] == "b"
+    assert clients._safe_config({"region": "a"})["region"] == "a"
     assert "signer" not in clients._client_kwargs(None)
     assert clients._client_kwargs("signer")["signer"] == "signer"
     clients._clients = "cached"

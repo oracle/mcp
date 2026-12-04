@@ -15,8 +15,11 @@ characters. Read `speech://guides/ssml` before composing or modifying SSML.
 Output formats are MP3, PCM, OGG, and JSON; JSON is useful for requested WORD or
 SENTENCE speech marks.
 
-Text-to-speech is routed to `us-phoenix-1`. Synthesized content is streamed to a
-contained local output file rather than returned through the MCP conversation.
+Text-to-speech uses the configured `OCI_REGION`. Supported regions are
+`us-ashburn-1`, `us-phoenix-1`, `us-chicago-1`, `ap-mumbai-1`,
+`me-dubai-1`, `me-abudhabi-1`, `ap-melbourne-1`, and `eu-frankfurt-1`.
+Synthesized content is streamed to a contained local output file rather than
+returned through the MCP conversation.
 """
 
 SSML_GUIDE = """# OCI Speech SSML composition guide

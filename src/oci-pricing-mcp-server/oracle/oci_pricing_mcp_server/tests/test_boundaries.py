@@ -145,6 +145,46 @@ def test_search_normalizes_currency_and_clamps_result_count(monkeypatch, currenc
     assert all(item["currencyCode"] == "JPY" and item["value"] == 200 for item in result["items"])
 
 
+def test_search_require_priced_fills_the_limit_past_unpriced_hits(monkeypatch):
+    monkeypatch.setattr(server, "DEFAULT_CCY", "USD")
+    monkeypatch.setattr(server, "ALT_CCY", None)
+    unpriced = 3
+    items = [
+        {
+            "partNumber": f"P{index:02}",
+            "displayName": f"Compute Shape {index}",
+            "prices": [
+                {
+                    "currencyCode": "USD",
+                    "prices": [{"model": "PAYG", "value": 0 if index < unpriced else 10}],
+                }
+            ],
+        }
+        for index in range(25)
+    ]
+    detail_lookups: list[str] = []
+
+    async def get(client, url, *, params, headers):
+        found = items
+        if "partNumber" in params:
+            detail_lookups.append(params["partNumber"])
+            found = [item for item in items if item["partNumber"] == params["partNumber"]]
+        return httpx.Response(200, json={"items": found}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    result = asyncio.run(
+        server.pricing_search_name("Compute", currency="USD", limit=5, require_priced=True)
+    )
+    assert result["kind"] == "search"
+    assert result["returned"] == 5
+    assert [item["partNumber"] for item in result["items"]] == [
+        f"P{index:02}" for index in range(unpriced, unpriced + 5)
+    ]
+    assert all(item["value"] == 10 for item in result["items"])
+    # Only the candidates needed to fill the limit are looked up, not the whole listing.
+    assert detail_lookups == [f"P{index:02}" for index in range(unpriced + 5)]
+
+
 @pytest.mark.parametrize(
     "href",
     [

@@ -565,11 +565,17 @@ async def pricing_search_name_impl(
     try:
         async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
             items = [it async for it in iter_all(client, cur, pages)]
-            hits = search_items(items, q, lim, prefer_currency=cur)
+            # When unpriced hits are going to be dropped, keep every candidate so the
+            # result can still be filled up to `limit`; the loop below stops early.
+            hits = search_items(
+                items, q, len(items) if require_priced else lim, prefer_currency=cur
+            )
 
             # Enrich each hit via SKU endpoint to pick the most precise price in requested currency
             enriched: list[dict[str, Any]] = []
             for sm in hits:
+                if len(enriched) >= lim:
+                    break
                 pn = sm.get("partNumber")
                 got = sm
                 if pn:

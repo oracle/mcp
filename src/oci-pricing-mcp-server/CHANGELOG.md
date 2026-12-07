@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Fill `pricing_search_name` results up to `limit` when `require_priced=True`. The limit was applied before unpriced hits were dropped, so a search could return fewer items than requested even though more priced matches existed in the listing.
+
 ## 0.3.0
 
 ### Breaking Changes

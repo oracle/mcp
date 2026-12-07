@@ -13,6 +13,8 @@ import com.oracle.database.mcptoolkit.LoadedConstants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 
 class OracleMcpAutoConfigurationTest {
@@ -37,5 +39,13 @@ class OracleMcpAutoConfigurationTest {
         assertThat(context).hasBean("oracleMcpServlet");
         assertThat(LoadedConstants.TOOLS).isEqualTo("log-analyzer");
       });
+  }
+
+  @Test
+  void runsAfterDataSourceAutoConfiguration() {
+    AutoConfiguration configuration = OracleMcpAutoConfiguration.class
+        .getAnnotation(AutoConfiguration.class);
+
+    assertThat(configuration.after()).contains(DataSourceAutoConfiguration.class);
   }
 }

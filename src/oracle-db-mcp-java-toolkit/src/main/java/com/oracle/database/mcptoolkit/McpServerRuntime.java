@@ -29,13 +29,19 @@ public final class McpServerRuntime {
   /** Creates an HTTP MCP server using a transport registered by the embedding application. */
   public static synchronized McpSyncServer createHttpServer(
       HttpServletStreamableServerTransportProvider transport) {
-    return createHttpServer(transport, Utils.loadRuntimeConfig());
+    return createHttpServer(transport, Utils.loadRuntimeConfig(), true);
   }
 
   /** Creates an HTTP MCP server using runtime settings supplied by an embedding application. */
   public static synchronized McpSyncServer createHttpServer(
       HttpServletStreamableServerTransportProvider transport, RuntimeConfigRoot runtimeConfig) {
-    initializeConfiguration(runtimeConfig);
+    return createHttpServer(transport, runtimeConfig, !Utils.hasApplicationDefaultDataSource());
+  }
+
+  private static McpSyncServer createHttpServer(
+      HttpServletStreamableServerTransportProvider transport, RuntimeConfigRoot runtimeConfig,
+      boolean selectYamlDefaultSource) {
+    initializeConfiguration(runtimeConfig, selectYamlDefaultSource);
     validateHttpSecurityConfiguration();
     server = createServer(transport);
     return server;
@@ -43,7 +49,12 @@ public final class McpServerRuntime {
 
   /** Creates a standard-input/output MCP server for the standalone launcher. */
   public static synchronized McpSyncServer createStdioServer() {
-    initializeConfiguration(Utils.loadRuntimeConfig());
+    return createStdioServer(Utils.loadRuntimeConfig());
+  }
+
+  /** Creates a standard-input/output MCP server using already loaded runtime settings. */
+  public static synchronized McpSyncServer createStdioServer(RuntimeConfigRoot runtimeConfig) {
+    initializeConfiguration(runtimeConfig, true);
     server = McpServer
       .sync(new StdioServerTransportProvider(McpJsonDefaults.getMapper()))
       .serverInfo("oracle-db-mcp-toolkit", "1.0.0")
@@ -56,7 +67,7 @@ public final class McpServerRuntime {
 
   /** Reloads custom-tool configuration from the configured YAML file. */
   public static synchronized void reloadCustomToolConfiguration() {
-    updateConfiguration(Utils.loadConfig());
+    updateConfiguration(Utils.loadConfig(!Utils.hasApplicationDefaultDataSource()));
   }
 
   /**
@@ -80,10 +91,11 @@ public final class McpServerRuntime {
     return server;
   }
 
-  private static void initializeConfiguration(RuntimeConfigRoot runtimeConfig) {
+  private static void initializeConfiguration(RuntimeConfigRoot runtimeConfig,
+      boolean selectYamlDefaultSource) {
     LoadedConstants.initialize(runtimeConfig);
     Utils.installExternalExtensionsFromDir();
-    config = Utils.loadConfig();
+    config = Utils.loadConfig(selectYamlDefaultSource);
   }
 
   private static McpSyncServer createServer(

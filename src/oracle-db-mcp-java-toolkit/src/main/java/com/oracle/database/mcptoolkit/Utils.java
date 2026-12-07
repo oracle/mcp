@@ -76,6 +76,7 @@ public class Utils {
 
   private static final Map<String, DataSource> dataSources = new ConcurrentHashMap<>();
   private static volatile DataSource defaultDataSource;
+  private static volatile boolean applicationDefaultDataSource;
 
   public static final Set<String> customToolNames = new HashSet<>();
   private static final Map<String, String> customToolSignatures = new ConcurrentHashMap<>();
@@ -304,6 +305,10 @@ public class Utils {
    * @return the loaded and initialized {@link ServerConfig} instance.
    */
   static ServerConfig loadConfig() {
+    return loadConfig(true);
+  }
+
+  static ServerConfig loadConfig(boolean selectYamlDefaultSource) {
     ServerConfig config;
     String configFilePath = LoadedConstants.CONFIG_FILE;
     ConfigRoot yamlConfig = null;
@@ -320,7 +325,7 @@ public class Utils {
     if (yamlConfig == null) {
       config = ServerConfig.fromSystemProperties();
     } else {
-      String defaultSourceKey = yamlConfig.dataSources != null
+      String defaultSourceKey = selectYamlDefaultSource && yamlConfig.dataSources != null
           ? yamlConfig.dataSources.keySet().stream().findFirst().orElse(null)
           : null;
       config = ServerConfig.fromSystemPropertiesAndYaml(yamlConfig, defaultSourceKey);
@@ -385,11 +390,17 @@ public class Utils {
       }
     }
     defaultDataSource = dataSource;
+    applicationDefaultDataSource = true;
   }
 
   /** Returns whether an embedding application has supplied the default data source. */
   public static boolean hasDefaultDataSource() {
     return defaultDataSource != null;
+  }
+
+  /** Returns whether the default data source was supplied by an embedding application. */
+  public static boolean hasApplicationDefaultDataSource() {
+    return applicationDefaultDataSource;
   }
 
   /**

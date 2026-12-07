@@ -338,13 +338,14 @@ public class McpAdminTools {
               // Try to remove the tool from the running server as well
               try {
                 McpServerRuntime.getServer().removeTool(name);
-                Utils.unregisterCustomToolLocally(name);
               } catch (Exception ignored) {}
+              Utils.unregisterCustomToolLocally(name);
+              McpServerRuntime.reloadCustomToolConfiguration();
 
               return McpSchema.CallToolResult.builder()
                       .structuredContent(Map.of(
                               "status", "ok",
-                              "message", "Tool '" + name + "' removed from YAML. Reload will occur shortly.",
+                              "message", "Tool '" + name + "' removed from YAML and reloaded.",
                               "configFile", cfgPath
                       ))
                       .addTextContent("{\"status\":\"ok\",\"removed\":\"" + name + "\"}")
@@ -406,18 +407,18 @@ public class McpAdminTools {
             yaml.dump(root, w);
           }
 
-          // Try to remove stale instance at runtime (best-effort hot update); server will re-add on reload
+          // Remove the stale instance before immediately reloading the updated YAML definition.
           try {
             var srv = McpServerRuntime.getServer();
             if (srv != null) srv.removeTool(name);
           } catch (Exception ignored) {}
+          Utils.unregisterCustomToolLocally(name);
+          McpServerRuntime.reloadCustomToolConfiguration();
 
-
-          // The config poller will pick up the change and hot-reload within ~2 seconds.
           return McpSchema.CallToolResult.builder()
                   .structuredContent(Map.of(
                           "status", "ok",
-                          "message", "Tool '" + name + "' upserted into YAML. Reload will occur shortly.",
+                          "message", "Tool '" + name + "' upserted into YAML and reloaded.",
                           "configFile", cfgPath
                   ))
                   .addTextContent("{\"status\":\"ok\",\"name\":\"" + name + "\"}")

@@ -9,6 +9,7 @@ package com.oracle.database.mcptoolkit;
 
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import com.oracle.database.mcptoolkit.oauth.OAuth2Configuration;
+import com.oracle.database.mcptoolkit.config.RuntimeConfigRoot;
 import com.oracle.database.mcptoolkit.web.AuthorizationFilter;
 import com.oracle.database.mcptoolkit.web.RedirectOAuthToOpenIDServlet;
 import com.oracle.database.mcptoolkit.web.WebUtils;
@@ -45,9 +46,11 @@ public class OracleDatabaseMCPToolkit {
   private static final Logger LOG = Logger.getLogger(OracleDatabaseMCPToolkit.class.getName());
 
   public static void main(String[] args) {
+    RuntimeConfigRoot runtimeConfig = Utils.loadRuntimeConfig();
+    LoadedConstants.initialize(runtimeConfig);
     switch (LoadedConstants.TRANSPORT_KIND) {
-      case "http" -> startHttpServer();
-      case "stdio" -> McpServerRuntime.createStdioServer();
+      case "http" -> startHttpServer(runtimeConfig);
+      case "stdio" -> McpServerRuntime.createStdioServer(runtimeConfig);
       default -> throw new IllegalArgumentException(
               "Unsupported transport: " + LoadedConstants.TRANSPORT_KIND + " (expected 'stdio' or 'http')");
     }
@@ -68,7 +71,7 @@ public class OracleDatabaseMCPToolkit {
   /**
    * Start HTTP Streamable MCP transport on /mcp using Tomcat.
    */
-  private static McpSyncServer startHttpServer() {
+  private static McpSyncServer startHttpServer(RuntimeConfigRoot runtimeConfig) {
     try {
       HttpServletStreamableServerTransportProvider transport =
         HttpServletStreamableServerTransportProvider.builder()
@@ -77,7 +80,7 @@ public class OracleDatabaseMCPToolkit {
           .mcpEndpoint("/mcp")
           .build();
 
-      McpSyncServer server = McpServerRuntime.createHttpServer(transport);
+      McpSyncServer server = McpServerRuntime.createHttpServer(transport, runtimeConfig);
 
       Tomcat tomcat = new Tomcat();
       String ctxPath = "";

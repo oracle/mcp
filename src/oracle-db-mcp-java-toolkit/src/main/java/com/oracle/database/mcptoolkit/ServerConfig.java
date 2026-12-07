@@ -110,6 +110,7 @@ public final class ServerConfig {
    * @throws IllegalStateException if required properties are missing from both system properties and YAML config
    */
   public static ServerConfig fromSystemPropertiesAndYaml(ConfigRoot configRoot, String defaultSourceKey) {
+    defaultSourceName = null;
     Set<String> rawTools = parseToolsProp(LoadedConstants.TOOLS);
 
     String dbUrl = LoadedConstants.DB_URL;
@@ -135,7 +136,8 @@ public final class ServerConfig {
         && dbUser != null && !dbUser.isBlank()
         && dbPass != null && dbPass.length > 0;
 
-    if (!allLoadedConstantsPresent && sources!=null && sources.containsKey(defaultSourceKey)) {
+    if (!allLoadedConstantsPresent && defaultSourceKey != null && sources != null
+        && sources.containsKey(defaultSourceKey)) {
       DataSourceConfig src = sources.get(defaultSourceKey);
       dbUrl = src.toJdbcUrl();
       dbUser = src.user;

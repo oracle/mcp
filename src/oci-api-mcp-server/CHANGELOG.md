@@ -4,6 +4,8 @@
 
 ### Security
 
+- Block `os object bulk-upload` and `session export` in the OCI API MCP
+  command denylist.
 - Reject caller-supplied region and debug options in `run_oci_command`. Set the region through the configured OCI profile or the server's `OCI_CLI_REGION` environment variable.
 
 ### Fixed

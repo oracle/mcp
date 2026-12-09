@@ -2032,6 +2032,7 @@ os ns update-metadata
 os object batch-delete
 os object bulk-delete
 os object bulk-delete-versions
+os object bulk-upload
 os object delete
 os object put
 os object resume-put
@@ -2177,6 +2178,7 @@ service-catalog service-catalog delete
 service-catalog service-catalog update
 service-catalog service-catalog-association bulk-replace
 service-catalog service-catalog-association delete
+session export
 session terminate
 speech customization delete
 speech customization update

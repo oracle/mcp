@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Security
+
+- Record tool names and outcomes in the audit log while omitting command arguments,
+  profile names, and CLI output. Store the active log and its backup under
+  `~/.oci-api-mcp-server/` with owner-only access.
+
 ### Fixed
 
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.

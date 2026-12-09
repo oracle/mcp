@@ -40,6 +40,20 @@ The server also uses an empty OCI CLI RC file, so command and parameter aliases,
 defaults, and settings from a user CLI RC file are not applied.
 Use least-privilege IAM and protect secrets.
 
+## Audit log
+
+The server writes tool and resource names, outcomes, and OCI CLI failure codes to
+`~/.oci-api-mcp-server/audit.log`. It omits command arguments, profile names, and
+CLI output. The log rotates at 5 MiB and keeps one backup, `audit.log.1`.
+
+The log directory is private to the account running the server (mode `0700`).
+At startup, the server restricts existing regular log files owned by that account
+to mode `0600`. Newly created and rotated logs also use mode `0600`. The account
+must have an owner-controlled, writable home directory.
+
+Older releases used `/tmp/audit.log`. Review and secure or remove any previous
+log and its backup according to your retention policy.
+
 ## Third-Party APIs
 
 Developers choosing to distribute a binary implementation of this project are responsible for obtaining and providing all required licenses and copyright notices for the third-party code used in order to ensure compliance with their respective open source licenses.

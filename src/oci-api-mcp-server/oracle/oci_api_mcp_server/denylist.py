@@ -126,10 +126,9 @@ class Denylist:
     def isCommandInDenyList(self, command: str) -> bool:
         try:
             command_without_params = self.remove_params_from_command(command.strip())
-        except ValueError as exc:
-            self.logger.warning("Denying command with ambiguous command path: %s", exc)
+        except ValueError:
+            self.logger.warning("action=check_denylist outcome=denied reason=ambiguous_command_path")
             return True
-        self.logger.info("Checking command: %s", command_without_params)
         return any(
             command_without_params == denied_command
             or command_without_params.startswith(f"{denied_command} ")

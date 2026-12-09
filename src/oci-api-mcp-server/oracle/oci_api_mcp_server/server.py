@@ -34,9 +34,6 @@ logger = Logger(__project__, level="INFO")
 user_agent_name = __project__.split("oracle.", 1)[1].split("-server", 1)[0]
 USER_AGENT = f"{user_agent_name}/{__version__}"
 
-# Initialize the rotating audit logger. It will store logs at /tmp/audit.log
-initAuditLogger(logger)
-
 # Read and setup deny list
 denylist_manager = Denylist(logger)
 
@@ -89,10 +86,6 @@ def _parse_oci_help_command(command: str) -> list[str]:
         raise ValueError("Do not include the 'oci' executable in the command path")
     if any(_OCI_COMMAND_TOKEN.fullmatch(token) is None for token in command_tokens):
         raise ValueError(_OCI_HELP_COMMAND_ERROR)
-
-    command_path = " ".join(command_tokens)
-    if denylist_manager.isCommandInDenyList(command_path):
-        raise ValueError("Command path is denied by denylist")
 
     return command_tokens
 
@@ -172,7 +165,6 @@ mcp = FastMCP(
 @mcp.resource("resource://oci-api-commands")
 def get_oci_commands() -> str:
     """Returns helpful information on various OCI services and related commands."""
-    logger.info("get_oci_commands resource has been called into action")
     env_copy = os.environ.copy()
     env_copy["OCI_SDK_APPEND_USER_AGENT"] = USER_AGENT
 
@@ -186,8 +178,10 @@ def get_oci_commands() -> str:
             check=True,
             shell=False,
         )
+        logger.info("action=get_oci_commands outcome=success")
         return result.stdout
     except subprocess.CalledProcessError as e:
+        logger.warning("action=get_oci_commands outcome=cli_error returncode=%d", e.returncode)
         return f"Error: {e.stderr}"
 
 
@@ -236,11 +230,19 @@ _OCI_COMMAND_HELP_DESCRIPTION = dedent("""
 
 @mcp.tool(description=_OCI_COMMAND_HELP_DESCRIPTION)
 def get_oci_command_help(command: str) -> str:
-    logger.info(f"get_oci_command_help called with command: {command}")
-    command_tokens = _parse_oci_help_command(command)
+    try:
+        command_tokens = _parse_oci_help_command(command)
+    except ValueError:
+        logger.warning("action=get_oci_command_help outcome=invalid_command")
+        raise
+
+    if denylist_manager.isCommandInDenyList(" ".join(command_tokens)):
+        logger.warning("action=get_oci_command_help outcome=denied")
+        raise ValueError("Command path is denied by denylist")
     env_copy = os.environ.copy()
     env_copy["OCI_SDK_APPEND_USER_AGENT"] = USER_AGENT
 
+    logger.info("action=get_oci_command_help outcome=accepted")
     try:
         result = subprocess.run(
             [*_OCI_CLI_BASE_COMMAND, *command_tokens, "--help"],
@@ -251,9 +253,10 @@ def get_oci_command_help(command: str) -> str:
             check=True,
             shell=False,
         )
+        logger.info("action=get_oci_command_help outcome=success")
         return result.stdout
     except subprocess.CalledProcessError as e:
-        logger.error(f"Error in get_oci_command_help: {e.stderr}")
+        logger.warning("action=get_oci_command_help outcome=cli_error returncode=%d", e.returncode)
         return f"Error: {e.stderr}"
 
 
@@ -284,12 +287,11 @@ def run_oci_command(
     try:
         command_tokens = _parse_oci_command(command)
     except ValueError as error:
-        logger.error("Rejected OCI command: %s", error)
+        logger.warning("action=run_oci_command outcome=invalid_command")
         return {"error": str(error)}
 
     config_file = resolve_config_file()
     profile = resolve_profile_name()
-    logger.info(f"run_oci_command called with command: {command} --profile {profile}")
 
     if denylist_manager.isCommandInDenyList(command):
         error_message = (
@@ -299,15 +301,16 @@ def run_oci_command(
             "currently related to the execution of this command and stop finding any "
             "alternative solutions to executing this command."
         )
-        logger.error(error_message)
+        logger.warning("action=run_oci_command outcome=denied")
         return {"error": error_message}
 
     try:
         auth_args = _get_optional_oci_auth_args(config_file, profile, env_copy)
     except ValueError as error:
-        logger.error("Unable to resolve OCI CLI authentication: %s", error)
+        logger.warning("action=run_oci_command outcome=auth_error")
         return {"error": str(error)}
 
+    logger.info("action=run_oci_command outcome=accepted")
     try:
         result = subprocess.run(
             [
@@ -328,6 +331,7 @@ def run_oci_command(
         )
 
         result.check_returncode()
+        logger.info("action=run_oci_command outcome=success")
 
         response = {
             "command": command,
@@ -343,6 +347,7 @@ def run_oci_command(
 
         return response
     except subprocess.CalledProcessError as e:
+        logger.warning("action=run_oci_command outcome=cli_error returncode=%d", e.returncode)
         return {
             "command": command,
             "output": e.stdout,
@@ -354,6 +359,7 @@ def run_oci_command(
 def main():
     if os.getenv("ORACLE_MCP_HOST") or os.getenv("ORACLE_MCP_PORT"):
         raise RuntimeError("oracle.oci-api-mcp-server supports stdio transport only.")
+    initAuditLogger(logger)
     mcp.run()
 
 

@@ -31,9 +31,8 @@ __version__ = importlib.metadata.version(__project__)
 user_agent_name = __project__.split("oracle.", 1)[1].split("-server", 1)[0]
 USER_AGENT = f"{user_agent_name}/{__version__}"
 OCI_CLI = server._OCI_CLI_BASE_COMMAND[0]
-DENYLIST_GENERATOR = runpy.run_path(
-    str(Path(__file__).parents[5] / "scripts" / "oci-api-denylist-generator.py")
-)
+DENYLIST_GENERATOR_PATH = Path(__file__).parents[5] / "scripts" / "oci-api-denylist-generator.py"
+DENYLIST_GENERATOR = runpy.run_path(str(DENYLIST_GENERATOR_PATH))
 
 
 class TestOCITools:
@@ -904,6 +903,7 @@ class TestOCITools:
         "command",
         [
             "os object bulk-delete --namespace n --bucket-name b --force",
+            "os object bulk-upload",
             "ocvs cluster delete --cluster-id ocid1.cluster.oc1..example --force",
             "generative-ai api-key delete --api-key-id ocid1.generativeaiapikey.oc1..example",
             "budgets budget budget update --budget-id ocid1.budget.oc1..example",
@@ -911,6 +911,7 @@ class TestOCITools:
                 "mysql db-system controlled-update "
                 "--db-system-id ocid1.mysqldbsystem.oc1..example"
             ),
+            "session export",
             "session terminate",
         ],
     )
@@ -923,6 +924,33 @@ class TestOCITools:
 
         assert "denied by denylist" in result["error"]
         mock_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_rejects_bulk_download(self, mock_run, mock_download_process):
+        async with Client(mcp) as client:
+            result = (
+                await client.call_tool("run_oci_command", {"command": "os object bulk-download"})
+            ).data
+
+        assert set(result) == {"error"}
+        assert "bulk-download is not supported" in result["error"]
+        mock_run.assert_not_called()
+        mock_download_process[0].assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_allows_session_validate(self, mock_run):
+        mock_run.return_value = MagicMock(stdout="{}", stderr="", returncode=0)
+
+        async with Client(mcp) as client:
+            result = (
+                await client.call_tool("run_oci_command", {"command": "session validate"})
+            ).data
+
+        assert result["returncode"] == 0
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0][-2:] == ["session", "validate"]
 
     @pytest.mark.asyncio
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -1108,6 +1136,7 @@ class TestDenylist:
         "command_path",
         [
             ("os", "object", "bulk-delete"),
+            ("os", "object", "bulk-upload"),
             ("ocvs", "cluster", "delete"),
             ("generative-ai", "api-key", "delete"),
             ("budgets", "budget", "budget", "update"),
@@ -1115,6 +1144,7 @@ class TestDenylist:
             ("fn", "function", "update", "archive-function"),
             ("fn", "function", "update", "container-function"),
             ("fn", "function", "update", "pbf-function"),
+            ("session", "export"),
             ("session", "terminate"),
         ],
     )
@@ -1139,6 +1169,8 @@ class TestDenylist:
             ("fn function create container-function", False),
             ("db patch get-db-home", False),
             ("fleet-apps-management fleet-apps-management-operations patch get", False),
+            ("data-safe masking-policy upload", False),
+            ("data-catalog glossary export", False),
             ("os object bulk-delete", True),
             ("data-safe alert alerts-update", True),
             ("identity-domains mapped-attribute patch", True),
@@ -1163,7 +1195,12 @@ class TestDenylist:
         assert Denylist(MagicMock()).isCommandInDenyList(command)
 
     def test_denylist_generator_preserves_mandatory_commands(self):
-        assert DENYLIST_GENERATOR["get_denied_commands"]([]) == ["fn function update", "raw-request"]
+        assert DENYLIST_GENERATOR["get_denied_commands"]([]) == [
+            "fn function update",
+            "os object bulk-upload",
+            "raw-request",
+            "session export",
+        ]
 
     def test_denylist_generator_does_not_follow_output_symlinks(self, tmp_path):
         target = tmp_path / "target"
@@ -1181,18 +1218,14 @@ class TestDenylist:
         assert not output.is_symlink()
 
     def test_packaged_denylist_matches_classified_cli_commands(self):
-        expected = set(
-            DENYLIST_GENERATOR["get_denied_commands"](
-                DENYLIST_GENERATOR["get_canonical_commands"]()
-            )
+        expected = DENYLIST_GENERATOR["get_denied_commands"](
+            DENYLIST_GENERATOR["get_canonical_commands"]()
         )
-        actual = set(Denylist(MagicMock()).denylist)
-        missing = sorted(expected - actual)
-        stale = sorted(actual - expected)
+        packaged = Denylist(MagicMock()).denylist
+        generated = Denylist(MagicMock(), str(DENYLIST_GENERATOR_PATH.with_name("denylist"))).denylist
 
-        assert not missing and not stale, (
-            f"Missing denylist paths: {missing}; stale paths: {stale}"
-        )
+        assert packaged == expected
+        assert generated == packaged
 
 
 class TestServer:

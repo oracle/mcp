@@ -10,6 +10,11 @@
   Host file destinations, bulk downloads, and sync downloads are unsupported.
   Upload-only sync requires direct options.
 
+### Security
+
+- Block `os object bulk-upload` and `session export` in the OCI API MCP
+  command denylist.
+
 ### Fixed
 
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.

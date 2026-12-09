@@ -1,4 +1,5 @@
 tasks:
   test:
     inputs:
+      - '/scripts/denylist'
       - '/scripts/oci-api-denylist-generator.py'

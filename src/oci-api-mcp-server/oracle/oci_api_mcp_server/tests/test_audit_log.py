@@ -22,6 +22,12 @@ import oracle.oci_api_mcp_server.utils as audit_utils
 from oracle.oci_api_mcp_server.utils import initAuditLogger
 
 SECRET_MARKER = "synthetic-audit-secret"
+AUDIT_LOG_DIR_ENV = "OCI_API_MCP_AUDIT_LOG_DIR"
+
+
+@pytest.fixture(autouse=True)
+def clear_audit_directory_override(monkeypatch):
+    monkeypatch.delenv(AUDIT_LOG_DIR_ENV, raising=False)
 
 
 @pytest.fixture
@@ -34,18 +40,23 @@ def audit_records(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("command", "outcome", "executed"),
+    ("command", "outcome", "executed", "command_path"),
     [
-        ("compute instance list --display-name {secret}", "success", True),
-        ("compute instance list '{secret}\nforged audit record'", "success", True),
-        ("compute instance terminate --instance-id={secret}", "denied", False),
-        ("compute instance list --query '{secret}", "invalid_command", False),
-        ("compute instance list --help '{secret}\x00'", "invalid_command", False),
-        ("--{secret} compute instance list", "denied", False),
+        ("compute instance list --display-name {secret}", "success", True, "compute instance list"),
+        ("compute instance list '{secret}\nforged audit record'", "success", True, "compute instance list"),
+        ("compute instance terminate --instance-id={secret}", "denied", False, "compute instance terminate"),
+        ("compute instance list --query '{secret}", "invalid_command", False, "unknown"),
+        ("compute instance list --help '{secret}\x00'", "invalid_command", False, "unknown"),
+        ("--{secret} compute instance list", "denied", False, "unknown"),
+        ("--query compute network vcn list --display-name {secret}", "success", True, "network vcn list"),
+        ("compute --region={secret} instance list --query={secret}", "success", True, "compute instance list"),
+        ("compute {secret} instance list --display-name {secret}", "success", True, "compute"),
+        ("'{secret} compute instance list' --display-name {secret}", "success", True, "unknown"),
+        ("compute --{secret} instance list --display-name {secret}", "success", True, "compute"),
     ],
 )
 async def test_run_audits_outcome_without_request_data(
-    monkeypatch, audit_records, command, outcome, executed
+    monkeypatch, audit_records, command, outcome, executed, command_path
 ):
     monkeypatch.setenv("OCI_CLI_AUTH", "api_key")
     monkeypatch.setenv("OCI_CONFIG_PROFILE", f"{SECRET_MARKER}-profile")
@@ -65,7 +76,7 @@ async def test_run_audits_outcome_without_request_data(
     audit_log = audit_records.getvalue()
     assert SECRET_MARKER not in audit_log
     assert "forged audit record" not in audit_log
-    assert f"action=run_oci_command outcome={outcome}" in audit_log
+    assert f"action=run_oci_command outcome={outcome} command_path={command_path!r}" in audit_log
     assert ("action=run_oci_command outcome=accepted" in audit_log) is executed
 
 
@@ -94,7 +105,8 @@ async def test_help_audits_outcome_without_command_or_cli_error(
     audit_log = audit_records.getvalue()
     assert SECRET_MARKER not in audit_log
     outcome = "cli_error" if valid_path else "invalid_command"
-    assert f"action=get_oci_command_help outcome={outcome}" in audit_log
+    command_path = "compute" if valid_path else "unknown"
+    assert f"action=get_oci_command_help outcome={outcome} command_path={command_path!r}" in audit_log
 
 
 @pytest.fixture
@@ -129,6 +141,78 @@ def test_audit_log_permissions_on_creation_and_rotation(audit_destination, audit
     assert "second event" in audit_destination.read_text()
     assert stat.S_IMODE(rotated_log.stat().st_mode) == 0o600
     assert stat.S_IMODE(audit_destination.stat().st_mode) == 0o600
+
+
+def test_configured_audit_directory_keeps_private_modes(audit_destination, audit_logger, monkeypatch):
+    directory = audit_destination.parent.parent / "configured"
+    active = directory / "audit.log"
+    backup = directory / "audit.log.1"
+    monkeypatch.setenv(AUDIT_LOG_DIR_ENV, str(directory))
+
+    initAuditLogger(audit_logger)
+    audit_logger.info("first event")
+    audit_logger.handlers[0].doRollover()
+    audit_logger.info("second event")
+
+    assert not audit_destination.exists()
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(active.stat().st_mode) == stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert "first event" in backup.read_text()
+    assert "second event" in active.read_text()
+
+
+@pytest.mark.parametrize("value", ["", "relative/logs", "/"])
+def test_configured_audit_directory_requires_absolute_destination(
+    audit_destination, audit_logger, monkeypatch, value
+):
+    monkeypatch.setenv(AUDIT_LOG_DIR_ENV, value)
+
+    with pytest.raises(ValueError, match=AUDIT_LOG_DIR_ENV):
+        initAuditLogger(audit_logger)
+
+    assert not audit_destination.exists()
+
+
+@pytest.mark.parametrize("unsafe_path", ["leaf-mode", "ancestor-mode", "leaf-symlink"])
+def test_configured_audit_directory_rejects_unsafe_paths(
+    audit_destination, audit_logger, monkeypatch, unsafe_path
+):
+    home = audit_destination.parent.parent
+    parent = home / "parent"
+    parent.mkdir(mode=0o700)
+    directory = parent / "logs"
+    if unsafe_path == "leaf-mode":
+        directory.mkdir(mode=0o755)
+    elif unsafe_path == "ancestor-mode":
+        parent.chmod(0o770)
+        directory.mkdir(mode=0o700)
+    else:
+        directory.symlink_to(home, target_is_directory=True)
+    monkeypatch.setenv(AUDIT_LOG_DIR_ENV, str(directory))
+
+    with pytest.raises(PermissionError):
+        initAuditLogger(audit_logger)
+
+    assert not (directory / "audit.log").exists()
+    assert not audit_destination.exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_configured_audit_directory_rejects_access_granting_ancestor_acl(
+    audit_destination, audit_logger, monkeypatch
+):
+    home = audit_destination.parent.parent
+    parent = home / "configured-parent"
+    parent.mkdir(mode=0o700)
+    directory = parent / "logs"
+    subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(parent)], check=True)
+    monkeypatch.setenv(AUDIT_LOG_DIR_ENV, str(directory))
+
+    with pytest.raises(PermissionError, match="ACL"):
+        initAuditLogger(audit_logger)
+
+    assert not directory.exists()
+    assert not audit_destination.exists()
 
 
 def test_audit_log_restricts_existing_regular_files(audit_destination, audit_logger):

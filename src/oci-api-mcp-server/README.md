@@ -42,16 +42,25 @@ Use least-privilege IAM and protect secrets.
 
 ## Audit log
 
-The server writes tool and resource names, outcomes, and OCI CLI failure codes to
-`~/.oci-api-mcp-server/audit.log`. It omits command arguments, profile names, and
-CLI output. The log rotates at 5 MiB and keeps one backup, `audit.log.1`.
+The audit log records tool and resource names, outcomes, and OCI CLI failure
+codes. Command tools also record the recognized CLI command path, such as
+`compute instance list`. If only a command group is recognized, the log records
+that group. If no path can be resolved, it records `unknown`. Audit events omit
+options, argument values, profile names, and CLI output.
 
-The log directory is private to the account running the server (mode `0700`).
-At startup, the server restricts existing regular log files owned by that account
-to mode `0600`. Newly created and rotated logs also use mode `0600`. The account
-must have an owner-controlled, writable home directory. On macOS, the server
-rejects access-granting ACL entries on the home directory, audit directory, and
-log files, including inherited entries. Deny-only entries are allowed.
+By default, the server writes to `~/.oci-api-mcp-server/audit.log`. Set
+`OCI_API_MCP_AUDIT_LOG_DIR` to an absolute directory path in the MCP server's
+`env` configuration or in the environment that launches the server. The parent
+path must already exist, be controlled by the server account or root, and
+prevent other users from replacing the destination. The server can create the
+final directory if its parent permits it. The log rotates at 5 MiB and keeps one
+backup, `audit.log.1`, in the same directory.
+
+The audit directory must be owned by the server account and have mode `0700`.
+Active and rotated files use mode `0600`, including existing regular log files
+owned by the server account. On macOS, the server rejects access-granting ACLs
+on the audit path, including inherited entries. Deny-only entries are allowed.
+An invalid or unsafe override causes startup to fail.
 
 Older releases used `/tmp/audit.log`. Review and secure or remove any previous
 log and its backup according to your retention policy.

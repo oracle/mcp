@@ -20,6 +20,7 @@ _ACL_FIRST_ENTRY = 0
 _ACL_NEXT_ENTRY = -1
 _ACL_EXTENDED_DENY = 2
 _ON_MACOS = sys.platform == "darwin"
+_AUDIT_DIR_ENV = "OCI_API_MCP_AUDIT_LOG_DIR"
 
 
 def _check_macos_acl(fd: int, path: str | Path) -> None:
@@ -99,14 +100,39 @@ class _AuditFileHandler(RotatingFileHandler):
         )
 
 
-def initAuditLogger(logger):
-    home = Path.home().resolve()
-    home_metadata = home.stat()
-    if home_metadata.st_uid != os.geteuid() or home_metadata.st_mode & 0o022:
-        raise PermissionError(f"Audit log requires an owner-controlled home directory: {home}")
-    _check_directory_acl(home)
+def _audit_log_directory() -> Path:
+    override = os.getenv(_AUDIT_DIR_ENV)
+    if override is None:
+        home = Path.home().resolve()
+        metadata = home.stat()
+        if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o022:
+            raise PermissionError(f"Audit log requires an owner-controlled home directory: {home}")
+        _check_directory_acl(home)
+        return home / ".oci-api-mcp-server"
 
-    log_dir = home / ".oci-api-mcp-server"
+    directory = Path(override)
+    if not directory.is_absolute() or directory.name in {"", ".."}:
+        raise ValueError(f"{_AUDIT_DIR_ENV} must name an absolute directory path")
+
+    # Resolve parent aliases once and use the checked path for every rollover.
+    parent = directory.parent.resolve(strict=True)
+    for ancestor in reversed((parent, *parent.parents)):
+        metadata = ancestor.lstat()
+        mode = metadata.st_mode
+        # Sticky directories permit writes without allowing other users to
+        # replace entries owned by the server account or root.
+        if (
+            not stat.S_ISDIR(mode)
+            or metadata.st_uid not in {0, os.geteuid()}
+            or (mode & 0o022 and not mode & stat.S_ISVTX)
+        ):
+            raise PermissionError(f"Audit log parent path is not controlled by root or the server: {ancestor}")
+        _check_directory_acl(ancestor)
+    return parent / directory.name
+
+
+def initAuditLogger(logger):
+    log_dir = _audit_log_directory()
     log_dir.mkdir(mode=0o700, exist_ok=True)
     metadata = log_dir.lstat()
     if (

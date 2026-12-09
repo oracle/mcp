@@ -10,12 +10,14 @@ import os
 import re
 import shutil
 import subprocess
-from logging import Logger
+from logging import INFO, WARNING, Logger
 import shlex
 import sys
 from textwrap import dedent
+from threading import Lock
 from typing import Annotated
 
+import click
 from fastmcp import FastMCP
 from oracle_mcp_common import (
     AuthType,
@@ -41,6 +43,7 @@ _OCI_COMMAND_TOKEN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _OCI_HELP_COMMAND_ERROR = "OCI help accepts command paths only without options or values"
 _OCI_COMMAND_ERROR = "OCI command contains a server-managed global option"
 _OCI_CLI_VERSION = "3.96.0"
+_OCI_COMMAND_TREE_LOCK = Lock()
 
 
 def _resolve_oci_cli() -> str:
@@ -72,6 +75,49 @@ _CLI_AUTH_BY_TYPE = {
     AuthType.RESOURCE_PRINCIPAL: "resource_principal",
     AuthType.OKE_WORKLOAD_IDENTITY: "oke_workload_identity",
 }
+
+
+def _normalized_command_path(tokens: list[str]) -> str:
+    """Resolve registered CLI names without invoking option or command callbacks."""
+    from oci_cli import dynamic_loader
+    from oci_cli.cli_root import cli
+
+    path = []
+    remaining = tokens.copy()
+    command = cli
+    # Loading a service adds its commands to the shared CLI registry.
+    with _OCI_COMMAND_TREE_LOCK:
+        while isinstance(command, click.Group):
+            context = click.Context(command, **command.context_settings)
+            try:
+                _, remaining, _ = command.make_parser(context).parse_args(remaining)
+            except click.UsageError:
+                break
+            if not remaining:
+                break
+
+            name, *remaining = remaining
+            if command is cli and name not in cli.commands:
+                dynamic_loader.load_service(name)
+            # Direct lookup avoids OCI CLI alias handling and its config I/O.
+            command = command.commands.get(name)
+            if command is None:
+                break
+            path.append(command.name or name)
+
+    return " ".join(path) or "unknown"
+
+
+def _audit_command(
+    action: str, outcome: str, command_path: str = "unknown", *, returncode: int | None = None
+) -> None:
+    level = INFO if outcome in ("accepted", "success") else WARNING
+    if returncode is None:
+        logger.log(level, "action=%s outcome=%s command_path=%r", action, outcome, command_path)
+    else:
+        logger.log(
+            level, "action=%s outcome=%s command_path=%r returncode=%d", action, outcome, command_path, returncode
+        )
 
 
 def _parse_oci_help_command(command: str) -> list[str]:
@@ -235,16 +281,17 @@ def get_oci_command_help(command: str) -> str:
     try:
         command_tokens = _parse_oci_help_command(command)
     except ValueError:
-        logger.warning("action=get_oci_command_help outcome=invalid_command")
+        _audit_command("get_oci_command_help", "invalid_command")
         raise
 
+    command_path = _normalized_command_path(command_tokens)
     if denylist_manager.isCommandInDenyList(" ".join(command_tokens)):
-        logger.warning("action=get_oci_command_help outcome=denied")
+        _audit_command("get_oci_command_help", "denied", command_path)
         raise ValueError("Command path is denied by denylist")
     env_copy = os.environ.copy()
     env_copy["OCI_SDK_APPEND_USER_AGENT"] = USER_AGENT
 
-    logger.info("action=get_oci_command_help outcome=accepted")
+    _audit_command("get_oci_command_help", "accepted", command_path)
     try:
         result = subprocess.run(
             [*_OCI_CLI_BASE_COMMAND, *command_tokens, "--help"],
@@ -255,10 +302,10 @@ def get_oci_command_help(command: str) -> str:
             check=True,
             shell=False,
         )
-        logger.info("action=get_oci_command_help outcome=success")
+        _audit_command("get_oci_command_help", "success", command_path)
         return result.stdout
     except subprocess.CalledProcessError as e:
-        logger.warning("action=get_oci_command_help outcome=cli_error returncode=%d", e.returncode)
+        _audit_command("get_oci_command_help", "cli_error", command_path, returncode=e.returncode)
         return f"Error: {e.stderr}"
 
 
@@ -289,9 +336,10 @@ def run_oci_command(
     try:
         command_tokens = _parse_oci_command(command)
     except ValueError as error:
-        logger.warning("action=run_oci_command outcome=invalid_command")
+        _audit_command("run_oci_command", "invalid_command")
         return {"error": str(error)}
 
+    command_path = _normalized_command_path(command_tokens)
     config_file = resolve_config_file()
     profile = resolve_profile_name()
 
@@ -303,16 +351,16 @@ def run_oci_command(
             "currently related to the execution of this command and stop finding any "
             "alternative solutions to executing this command."
         )
-        logger.warning("action=run_oci_command outcome=denied")
+        _audit_command("run_oci_command", "denied", command_path)
         return {"error": error_message}
 
     try:
         auth_args = _get_optional_oci_auth_args(config_file, profile, env_copy)
     except ValueError as error:
-        logger.warning("action=run_oci_command outcome=auth_error")
+        _audit_command("run_oci_command", "auth_error", command_path)
         return {"error": str(error)}
 
-    logger.info("action=run_oci_command outcome=accepted")
+    _audit_command("run_oci_command", "accepted", command_path)
     try:
         result = subprocess.run(
             [
@@ -333,7 +381,7 @@ def run_oci_command(
         )
 
         result.check_returncode()
-        logger.info("action=run_oci_command outcome=success")
+        _audit_command("run_oci_command", "success", command_path)
 
         response = {
             "command": command,
@@ -349,7 +397,7 @@ def run_oci_command(
 
         return response
     except subprocess.CalledProcessError as e:
-        logger.warning("action=run_oci_command outcome=cli_error returncode=%d", e.returncode)
+        _audit_command("run_oci_command", "cli_error", command_path, returncode=e.returncode)
         return {
             "command": command,
             "output": e.stdout,

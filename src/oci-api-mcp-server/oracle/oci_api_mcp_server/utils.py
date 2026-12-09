@@ -89,6 +89,11 @@ def _open_audit_file(path: str | Path, flags: int) -> int:
 
 
 class _AuditFileHandler(RotatingFileHandler):
+    def handleError(self, record: logging.LogRecord) -> None:
+        if getattr(record, "audit_write_required", False):
+            raise RuntimeError("Unable to write the pre-execution OCI audit record") from None
+        super().handleError(record)
+
     def _open(self):
         # RotatingFileHandler uses this for both startup and reopening after rollover.
         return open(
@@ -132,6 +137,9 @@ def _audit_log_directory() -> Path:
 
 
 def initAuditLogger(logger):
+    if sys.platform not in ("linux", "darwin"):
+        raise RuntimeError("OCI API MCP audit logging requires Linux or macOS")
+
     log_dir = _audit_log_directory()
     log_dir.mkdir(mode=0o700, exist_ok=True)
     metadata = log_dir.lstat()

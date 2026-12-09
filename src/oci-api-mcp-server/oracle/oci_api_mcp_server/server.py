@@ -113,11 +113,49 @@ def _audit_command(
 ) -> None:
     level = INFO if outcome in ("accepted", "success") else WARNING
     if returncode is None:
-        logger.log(level, "action=%s outcome=%s command_path=%r", action, outcome, command_path)
+        logger.log(
+            level,
+            "action=%s outcome=%s command_path=%r",
+            action,
+            outcome,
+            command_path,
+            extra={"audit_write_required": outcome == "accepted"},
+        )
     else:
         logger.log(
-            level, "action=%s outcome=%s command_path=%r returncode=%d", action, outcome, command_path, returncode
+            level,
+            "action=%s outcome=%s command_path=%r returncode=%d",
+            action,
+            outcome,
+            command_path,
+            returncode,
         )
+
+
+def _run_audited_cli(
+    action: str, argv: list[str], env: dict[str, str], *, command_path: str
+) -> subprocess.CompletedProcess[str]:
+    # The file handler propagates a failed acceptance write before CLI launch.
+    _audit_command(action, "accepted", command_path)
+    try:
+        result = subprocess.run(
+            argv,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+            shell=False,
+        )
+    except subprocess.CalledProcessError as error:
+        _audit_command(action, "cli_error", command_path, returncode=error.returncode)
+        raise
+    except OSError:
+        _audit_command(action, "launch_error", command_path)
+        raise OSError("Unable to launch the OCI CLI") from None
+
+    _audit_command(action, "success", command_path)
+    return result
 
 
 def _parse_oci_help_command(command: str) -> list[str]:
@@ -217,20 +255,12 @@ def get_oci_commands() -> str:
     env_copy["OCI_SDK_APPEND_USER_AGENT"] = USER_AGENT
 
     try:
-        result = subprocess.run(
-            [*_OCI_CLI_BASE_COMMAND, "--help"],
-            env=env_copy,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            shell=False,
+        result = _run_audited_cli(
+            "get_oci_commands", [*_OCI_CLI_BASE_COMMAND, "--help"], env_copy, command_path="oci"
         )
-        logger.info("action=get_oci_commands outcome=success")
         return result.stdout
-    except subprocess.CalledProcessError as e:
-        logger.warning("action=get_oci_commands outcome=cli_error returncode=%d", e.returncode)
-        return f"Error: {e.stderr}"
+    except subprocess.CalledProcessError as error:
+        return f"Error: {error.stderr}"
 
 
 _OCI_COMMAND_HELP_DESCRIPTION = dedent("""
@@ -291,22 +321,16 @@ def get_oci_command_help(command: str) -> str:
     env_copy = os.environ.copy()
     env_copy["OCI_SDK_APPEND_USER_AGENT"] = USER_AGENT
 
-    _audit_command("get_oci_command_help", "accepted", command_path)
     try:
-        result = subprocess.run(
+        result = _run_audited_cli(
+            "get_oci_command_help",
             [*_OCI_CLI_BASE_COMMAND, *command_tokens, "--help"],
-            env=env_copy,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            shell=False,
+            env_copy,
+            command_path=command_path,
         )
-        _audit_command("get_oci_command_help", "success", command_path)
         return result.stdout
-    except subprocess.CalledProcessError as e:
-        _audit_command("get_oci_command_help", "cli_error", command_path, returncode=e.returncode)
-        return f"Error: {e.stderr}"
+    except subprocess.CalledProcessError as error:
+        return f"Error: {error.stderr}"
 
 
 @mcp.tool
@@ -360,9 +384,9 @@ def run_oci_command(
         _audit_command("run_oci_command", "auth_error", command_path)
         return {"error": str(error)}
 
-    _audit_command("run_oci_command", "accepted", command_path)
     try:
-        result = subprocess.run(
+        result = _run_audited_cli(
+            "run_oci_command",
             [
                 *_OCI_CLI_BASE_COMMAND,
                 "--config-file",
@@ -372,38 +396,30 @@ def run_oci_command(
                 *auth_args,
                 *command_tokens,
             ],
-            env=env_copy,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            shell=False,
+            env_copy,
+            command_path=command_path,
         )
-
-        result.check_returncode()
-        _audit_command("run_oci_command", "success", command_path)
-
-        response = {
-            "command": command,
-            "output": result.stdout,
-            "error": result.stderr,
-            "returncode": result.returncode,
-        }
-
-        try:
-            response["output"] = json.loads(result.stdout)
-        except (TypeError, json.JSONDecodeError):
-            pass
-
-        return response
-    except subprocess.CalledProcessError as e:
-        _audit_command("run_oci_command", "cli_error", command_path, returncode=e.returncode)
+    except subprocess.CalledProcessError as error:
         return {
             "command": command,
-            "output": e.stdout,
-            "error": e.stderr,
-            "returncode": e.returncode,
+            "output": error.stdout,
+            "error": error.stderr,
+            "returncode": error.returncode,
         }
+
+    response = {
+        "command": command,
+        "output": result.stdout,
+        "error": result.stderr,
+        "returncode": result.returncode,
+    }
+
+    try:
+        response["output"] = json.loads(result.stdout)
+    except (TypeError, json.JSONDecodeError):
+        pass
+
+    return response
 
 
 def main():

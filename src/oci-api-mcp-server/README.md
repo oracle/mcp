@@ -7,6 +7,8 @@ It includes tools to help with OCI command execution and provide helpful informa
 
 ## Running the server
 
+The server supports Linux and macOS.
+
 ### STDIO transport mode
 
 ```sh
@@ -60,7 +62,9 @@ The audit directory must be owned by the server account and have mode `0700`.
 Active and rotated files use mode `0600`, including existing regular log files
 owned by the server account. On macOS, the server rejects access-granting ACLs
 on the audit path, including inherited entries. Deny-only entries are allowed.
-An invalid or unsafe override causes startup to fail.
+An invalid or unsafe override causes startup to fail. The server starts the
+OCI CLI only after it writes the acceptance event. If the CLI fails to launch,
+the audit log records `launch_error`.
 
 Older releases used `/tmp/audit.log`. Review and secure or remove any previous
 log and its backup according to your retention policy.

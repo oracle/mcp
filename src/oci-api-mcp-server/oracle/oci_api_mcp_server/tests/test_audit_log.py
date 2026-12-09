@@ -12,6 +12,7 @@ import os
 import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -121,6 +122,78 @@ def audit_logger():
     yield logger
     for handler in logger.handlers:
         handler.close()
+
+
+@pytest.fixture
+def server_audit_handler(audit_destination, monkeypatch):
+    monkeypatch.setattr(server.logger, "handlers", [])
+    monkeypatch.setenv("OCI_CLI_AUTH", "api_key")
+    initAuditLogger(server.logger)
+    handler = server.logger.handlers[0]
+    yield handler
+    handler.close()
+
+
+_CLI_CALLS = [
+    (server.run_oci_command, ("compute instance list",)),
+    (server.get_oci_command_help, ("compute instance list",)),
+    (server.get_oci_commands, ()),
+]
+
+
+@pytest.mark.parametrize(("invoke", "args"), _CLI_CALLS)
+def test_failed_pre_execution_audit_write_blocks_cli(
+    audit_destination, server_audit_handler, monkeypatch, invoke, args
+):
+    server.logger.info("previous event")
+    server_audit_handler.maxBytes = audit_destination.stat().st_size + 1
+    monkeypatch.setattr(server_audit_handler, "_open", Mock(side_effect=PermissionError("cannot reopen")))
+    launch = Mock(return_value=subprocess.CompletedProcess([], 0, "{}", ""))
+    monkeypatch.setattr(server.subprocess, "run", launch)
+
+    with pytest.raises(RuntimeError, match="Unable to write the pre-execution OCI audit record"):
+        invoke(*args)
+
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize(("invoke", "args"), _CLI_CALLS)
+def test_cli_launch_failure_audits_fixed_error(monkeypatch, audit_records, invoke, args):
+    monkeypatch.setenv("OCI_CLI_AUTH", "api_key")
+    monkeypatch.setattr(server.subprocess, "run", Mock(side_effect=OSError(SECRET_MARKER)))
+
+    with pytest.raises(OSError, match="Unable to launch the OCI CLI") as error:
+        invoke(*args)
+
+    records = audit_records.getvalue()
+    assert f"action={invoke.__name__} outcome=accepted" in records
+    assert f"action={invoke.__name__} outcome=launch_error" in records
+    assert SECRET_MARKER not in records
+    assert SECRET_MARKER not in str(error.value)
+
+
+def test_failed_completion_audit_preserves_cli_result(
+    audit_destination, server_audit_handler, monkeypatch
+):
+    def launch(argv, **kwargs):
+        server_audit_handler.maxBytes = audit_destination.stat().st_size + 1
+        monkeypatch.setattr(server_audit_handler, "_open", Mock(side_effect=OSError("cannot reopen")))
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    monkeypatch.setattr(server.subprocess, "run", launch)
+    assert server.run_oci_command("compute instance list")["returncode"] == 0
+
+
+def test_windows_audit_startup_reports_unsupported_platform(
+    audit_destination, audit_logger, monkeypatch
+):
+    monkeypatch.setattr(audit_utils, "sys", SimpleNamespace(platform="win32"))
+
+    with pytest.raises(RuntimeError, match="requires Linux or macOS"):
+        initAuditLogger(audit_logger)
+
+    assert not audit_destination.exists()
+    assert not audit_logger.handlers
 
 
 def test_audit_log_permissions_on_creation_and_rotation(audit_destination, audit_logger):
@@ -339,21 +412,30 @@ def test_audit_log_accepts_deny_only_macos_acl(audit_destination, audit_logger, 
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
-def test_audit_log_rejects_inherited_macos_acl_on_reopen(audit_destination, audit_logger):
-    initAuditLogger(audit_logger)
-    audit_logger.info("first audit event")
-
+@pytest.mark.asyncio
+async def test_inherited_macos_acl_on_rotation_blocks_request(
+    audit_destination, server_audit_handler, monkeypatch
+):
+    server.logger.info("first audit event")
+    server_audit_handler.maxBytes = audit_destination.stat().st_size + 1
     log_dir = audit_destination.parent
     subprocess.run(
         ["/bin/chmod", "+a", "everyone allow read,file_inherit", str(log_dir)], check=True
     )
     try:
-        with pytest.raises(PermissionError, match="ACL"):
-            audit_logger.handlers[0].doRollover()
+        # Only mock the CLI boundary. The request and logging paths are real.
+        with monkeypatch.context() as cli_patch:
+            launch = Mock(return_value=subprocess.CompletedProcess([], 0, "{}", ""))
+            cli_patch.setattr(server.subprocess, "run", launch)
+            async with Client(server.mcp) as client:
+                with pytest.raises(ToolError, match="Unable to write the pre-execution OCI audit record"):
+                    await client.call_tool("run_oci_command", {"command": "compute instance list"})
+            launch.assert_not_called()
     finally:
         subprocess.run(["/bin/chmod", "-N", str(log_dir)], check=True)
 
     assert "first audit event" in audit_destination.with_suffix(".log.1").read_text()
+    assert audit_destination.read_bytes() == b""
 
 
 def test_audit_log_rejects_hard_links(audit_destination, audit_logger, tmp_path):

@@ -1161,13 +1161,15 @@ class TestServer:
         with pytest.raises(RuntimeError, match="OCI CLI 3.96.0 is required"):
             server._resolve_oci_cli()
 
+    @patch("oracle.oci_api_mcp_server.server.initAuditLogger")
     @patch("oracle.oci_api_mcp_server.server.mcp.run")
     @patch("os.getenv")
-    def test_main_without_host_and_port(self, mock_getenv, mock_mcp_run):
+    def test_main_without_host_and_port(self, mock_getenv, mock_mcp_run, mock_init_audit_logger):
         mock_getenv.return_value = None
 
         server.main()
         mock_mcp_run.assert_called_once_with()
+        mock_init_audit_logger.assert_called_once_with(server.logger)
 
     @patch("os.getenv")
     def test_main_with_host_and_port(self, mock_getenv):

@@ -29,7 +29,7 @@ The package declares Common; read [its contract](../common/README.md) and [guide
 
 ## Security and secrets handling
 
-This package is the root policy’s explicit OCI CLI subprocess exception. Preserve executable pinning, disabled CLI rc files, noninteractive stdin, managed auth/config/endpoint options and denylist controls. Command execution can mutate OCI resources; audit logs can contain command data. Follow [shared quality/credential constraints](../../AGENTS.md#mcp-server-quality-validation) and [security reporting](../../SECURITY.md); keep credentials and real customer data out of committed examples and diagnostics.
+This package is the root policy’s explicit OCI CLI subprocess exception. Preserve executable pinning, disabled CLI rc files, noninteractive stdin, managed auth/config/endpoint options and denylist controls. Command execution can mutate OCI resources. Keep caller input and CLI output out of [audit events](README.md#audit-log). Follow [shared quality/credential constraints](../../AGENTS.md#mcp-server-quality-validation) and [security reporting](../../SECURITY.md); keep credentials and real customer data out of committed examples and diagnostics.
 
 ## Change impact
 

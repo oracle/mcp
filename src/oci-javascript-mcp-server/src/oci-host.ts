@@ -34,6 +34,7 @@ const MAX_HOST_RPC_RESPONSE_BYTES = Math.min(
 const MAX_HOST_RPC_RESPONSE_NODES = DEFAULT_DECODE_LIMITS.maxNodes;
 const IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const REGION_ID_PATTERN = /^[a-z][a-z0-9-]*-[a-z0-9-]+-[0-9]+$/;
+const OBJECT_STORAGE_NAMESPACE_PATTERN = /^[a-z0-9_-]+$/;
 const LIST_OPERATION_PATTERN = /^(list|search)/i;
 const MAX_DISCOVERY_MODEL_DEPTH = 2;
 
@@ -198,6 +199,18 @@ async function invoke(
     ));
   }
 
+  const request = decodeRequest(payload.request ?? {});
+  if (payload.service === "objectstorage" && "namespaceName" in request) {
+    // The SDK can use the namespace as a hostname prefix.
+    const namespaceName: unknown = request.namespaceName;
+    if (typeof namespaceName !== "string" || !OBJECT_STORAGE_NAMESPACE_PATTERN.test(namespaceName)) {
+      throw new PublicError(
+        "Invalid Object Storage namespaceName: use a nonempty string containing only "
+        + "lowercase ASCII letters, digits, hyphens, or underscores."
+      );
+    }
+  }
+
   const provider = authenticationProvider(loadSdk);
   applyClientOptions(provider, payload.client.options);
   const client = new ClientClass({
@@ -221,7 +234,6 @@ async function invoke(
       ));
     }
 
-    const request = decodeRequest(payload.request ?? {});
     // Request-level SDK settings must not override the host's retry policy.
     delete request.retryConfiguration;
     const response = await operation.call(client, request);

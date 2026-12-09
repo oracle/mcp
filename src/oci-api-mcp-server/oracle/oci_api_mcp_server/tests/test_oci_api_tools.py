@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 from unittest.mock import ANY, MagicMock, patch
 
@@ -614,15 +615,126 @@ class TestOCITools:
         mock_run.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("command_path", "file_option"),
+        [
+            ("os object get", "--file -"),
+            ("--region us-ashburn-1 os object get", "--file=-"),
+        ],
+    )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
-    async def test_run_oci_command_allows_denylisted_words_in_option_values(self, mock_run):
-        command = "os object get --bucket-name raw-request --name safe --file /tmp/safe"
-        mock_run.return_value = MagicMock(stdout="{}", stderr="", returncode=0)
+    async def test_run_oci_command_downloads_object_to_stdout(
+        self, mock_run, command_path, file_option
+    ):
+        command = f"{command_path} --bucket-name raw-request --name example.txt {file_option}"
+        mock_run.return_value = MagicMock(stdout="Object text\n", stderr="", returncode=0)
 
         async with Client(mcp) as client:
             result = (await client.call_tool("run_oci_command", {"command": command})).data
 
-        assert result["returncode"] == 0
+        assert result == {"command": command, "output": "Object text\n", "error": "", "returncode": 0}
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0][-len(shlex.split(command)) :] == shlex.split(command)
+
+    @pytest.mark.asyncio
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_rejects_non_text_download_output(self, mock_run):
+        mock_run.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        command = "os object get --bucket-name bucket --name example --file -"
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert result == {"error": "Object Storage download output could not be decoded as text."}
+        mock_run.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("command_path", "file_option", "destination_name"),
+        [
+            ("os object get", "--file {destination}", "existing"),
+            ("os object get", "--file={destination}", "relative"),
+            ("os object get", "--file {destination}", "symlink"),
+            ("os object get", "--file {destination}", "new"),
+            ("os object get", "--file - --file={destination}", "existing"),
+            ("--region=us-ashburn-1 os object get", "--file={destination}", "existing"),
+            ("os object -- get", "--file={destination}", "existing"),
+            ("os object get", "--file", "existing"),
+            ("os object get", "--file - --from-json '{}'", "existing"),
+            ("os object get", "", "existing"),
+        ],
+    )
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_rejects_unsupported_object_file_destination(
+        self, mock_run, monkeypatch, tmp_path, command_path, file_option, destination_name
+    ):
+        monkeypatch.chdir(tmp_path)
+        existing = tmp_path / "existing file.txt"
+        existing.write_bytes(b"original contents")
+        symlink = tmp_path / "symlink.txt"
+        symlink.symlink_to(existing)
+        new_file = tmp_path / "new.txt"
+        destinations = {
+            "existing": existing,
+            "relative": Path(existing.name),
+            "symlink": symlink,
+            "new": new_file,
+        }
+        file_option = file_option.replace(
+            "{destination}", shlex.quote(str(destinations[destination_name]))
+        )
+        command = f"{command_path} --bucket-name bucket --name example.txt {file_option}".strip()
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert set(result) == {"error"}
+        assert "use --file -" in result["error"]
+        mock_run.assert_not_called()
+        assert existing.read_bytes() == b"original contents"
+        assert symlink.is_symlink()
+        assert not new_file.exists()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("command_path", "options", "error"),
+        [
+            ("bulk-download", "--download-dir {directory}", "bulk-download is not supported"),
+            ("bulk-download", "--dest-dir={directory}", "bulk-download is not supported"),
+            ("sync", "--dest-dir={directory}", "sync supports uploads only"),
+            ("sync", "--from-json '{}'", "sync supports uploads only"),
+        ],
+    )
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_rejects_object_download_directories(
+        self, mock_run, tmp_path, command_path, options, error
+    ):
+        existing = tmp_path / "example.txt"
+        existing.write_bytes(b"original contents")
+        options = options.replace("{directory}", shlex.quote(str(tmp_path)))
+        command = f"os object {command_path} --bucket-name bucket {options}"
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert set(result) == {"error"}
+        assert error in result["error"]
+        mock_run.assert_not_called()
+        assert existing.read_bytes() == b"original contents"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", ["list", "sync --src-dir example --dry-run"])
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_preserves_ordinary_object_storage_command(
+        self, mock_run, operation
+    ):
+        command = f"os object {operation} --bucket-name raw-request"
+        mock_run.return_value = MagicMock(stdout='{"data": []}', stderr="", returncode=0)
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert result == {"command": command, "output": {"data": []}, "error": "", "returncode": 0}
         mock_run.assert_called_once()
 
     @pytest.mark.asyncio
@@ -843,7 +955,7 @@ class TestOCITools:
     def test_denylist_does_not_scan_option_values_as_command_words(self):
         denylist = Denylist(MagicMock())
 
-        command = "os object get --bucket-name raw-request --name safe --file /tmp/safe"
+        command = "os object get --bucket-name raw-request --name safe --file -"
 
         assert denylist.remove_params_from_command(command) == "os object get"
         assert denylist.isCommandInDenyList(command) is False

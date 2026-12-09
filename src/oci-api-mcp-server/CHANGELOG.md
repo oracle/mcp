@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- Object Storage downloads through `run_oci_command` require `os object get --file -`
+  with direct options. The tool returns the text object through its response.
+  Host file destinations, bulk downloads, and sync downloads are unsupported.
+  Upload-only sync requires direct options.
+
 ### Fixed
 
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.

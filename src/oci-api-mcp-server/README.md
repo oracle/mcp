@@ -40,6 +40,23 @@ The server also uses an empty OCI CLI RC file, so command and parameter aliases,
 defaults, and settings from a user CLI RC file are not applied.
 Use least-privilege IAM and protect secrets.
 
+### Downloading Object Storage objects
+
+To read a single text object, pass this command to `run_oci_command`:
+
+```text
+os object get --namespace example --bucket-name reports --name report.txt --file -
+```
+
+Specify `--file -` once and supply the other options directly. The tool captures
+stdout and returns it in `output` as parsed JSON when possible or as text otherwise.
+Binary downloads, host file destinations, and `--from-json` are unsupported for
+`os object get`.
+
+The tool rejects `os object bulk-download` and `os object sync --dest-dir` before
+starting the OCI CLI. For upload-only sync, supply `--src-dir` and the other
+options directly without `--from-json`.
+
 ## Third-Party APIs
 
 Developers choosing to distribute a binary implementation of this project are responsible for obtaining and providing all required licenses and copyright notices for the third-party code used in order to ensure compliance with their respective open source licenses.

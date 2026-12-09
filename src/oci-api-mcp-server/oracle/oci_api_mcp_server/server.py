@@ -44,6 +44,11 @@ _OCI_COMMAND_TOKEN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _OCI_HELP_COMMAND_ERROR = "OCI help accepts command paths only without options or values"
 _OCI_COMMAND_ERROR = "OCI command contains a server-managed global option"
 _OCI_CLI_VERSION = "3.96.0"
+_OBJECT_GET_PATH = ("os", "object", "get")
+_OBJECT_GET_DESTINATION_ERROR = (
+    "Object Storage downloads require stdout. Specify the destination once, use --file -, "
+    "and supply options directly without --from-json."
+)
 
 
 def _resolve_oci_cli() -> str:
@@ -113,6 +118,41 @@ def _parse_oci_command(command: str) -> list[str]:
             raise ValueError(_OCI_COMMAND_ERROR)
 
     return command_tokens
+
+
+def _validate_object_get_destination(command_tokens: list[str]) -> None:
+    file_values = []
+    for index, token in enumerate(command_tokens):
+        option, separator, value = token.partition("=")
+        if option == "--from-json":
+            # The CLI accepts destinations through JSON defaults.
+            raise ValueError(_OBJECT_GET_DESTINATION_ERROR)
+        if option == "--file":
+            if not separator and index + 1 < len(command_tokens):
+                value = command_tokens[index + 1]
+            file_values.append(value)
+
+    if file_values != ["-"]:
+        raise ValueError(_OBJECT_GET_DESTINATION_ERROR)
+
+
+def _validate_object_storage_download(
+    command_path: tuple[str, ...], command_tokens: list[str]
+) -> None:
+    if command_path == _OBJECT_GET_PATH:
+        _validate_object_get_destination(command_tokens)
+    elif command_path == ("os", "object", "bulk-download"):
+        raise ValueError(
+            "Object Storage bulk-download is not supported. "
+            "Use os object get with --file - for one object."
+        )
+    elif command_path == ("os", "object", "sync") and any(
+        token.partition("=")[0] in {"--dest-dir", "--from-json"} for token in command_tokens
+    ):
+        raise ValueError(
+            "Object Storage sync supports uploads only. "
+            "Use --src-dir and supply options directly without --from-json."
+        )
 
 
 def _get_optional_oci_auth_args(
@@ -276,6 +316,10 @@ def run_oci_command(
     Try your best to avoid using extra flags on the command if possible.
     If you absolutely need to use flags in the command, call the get_oci_command_help
     tool on the command first to understand the flags better.
+
+    For Object Storage downloads, use os object get with --file - to return text
+    through the tool response. Supply its options directly. Bulk downloads and
+    host file destinations are unsupported.
     """
 
     env_copy = os.environ.copy()
@@ -301,6 +345,13 @@ def run_oci_command(
         )
         logger.error(error_message)
         return {"error": error_message}
+
+    command_path = tuple(denylist_manager.command_words(command_tokens)[:3])
+    try:
+        _validate_object_storage_download(command_path, command_tokens)
+    except ValueError as error:
+        logger.error("Rejected OCI command: %s", error)
+        return {"error": str(error)}
 
     try:
         auth_args = _get_optional_oci_auth_args(config_file, profile, env_copy)
@@ -349,6 +400,10 @@ def run_oci_command(
             "error": e.stderr,
             "returncode": e.returncode,
         }
+    except UnicodeDecodeError:
+        if command_path != _OBJECT_GET_PATH:
+            raise
+        return {"error": "Object Storage download output could not be decoded as text."}
 
 
 def main():

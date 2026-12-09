@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import shlex
 import subprocess
+import sys
 from unittest.mock import ANY, MagicMock, patch
 
 import click
@@ -616,17 +617,19 @@ class TestOCITools:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("command_path", "file_option"),
+        ("command_path", "object_name", "file_option"),
         [
-            ("os object get", "--file -"),
-            ("--region us-ashburn-1 os object get", "--file=-"),
+            ("os object get", "example.txt", "--file -"),
+            ("--region us-ashburn-1 os object get", "example.txt", "--file=-"),
+            ("os object get", "--file", "--file -"),
+            ("os object get", "--from-json", "--file=-"),
         ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
     async def test_run_oci_command_downloads_object_to_stdout(
-        self, mock_run, command_path, file_option
+        self, mock_run, command_path, object_name, file_option
     ):
-        command = f"{command_path} --bucket-name raw-request --name example.txt {file_option}"
+        command = f"{command_path} --bucket-name raw-request --name {object_name} {file_option}"
         mock_run.return_value = MagicMock(stdout="Object text\n", stderr="", returncode=0)
 
         async with Client(mcp) as client:
@@ -635,6 +638,25 @@ class TestOCITools:
         assert result == {"command": command, "output": "Object text\n", "error": "", "returncode": 0}
         mock_run.assert_called_once()
         assert mock_run.call_args.args[0][-len(shlex.split(command)) :] == shlex.split(command)
+
+    @pytest.mark.asyncio
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_returns_text_when_json_integer_exceeds_limit(self, mock_run):
+        command = "os object get --bucket-name bucket --name example.txt --file -"
+        output = "8" * (sys.int_info.default_max_str_digits + 1)
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=output, stderr=""
+        )
+
+        previous_limit = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
+        try:
+            async with Client(mcp) as client:
+                result = (await client.call_tool("run_oci_command", {"command": command})).data
+        finally:
+            sys.set_int_max_str_digits(previous_limit)
+
+        assert result == {"command": command, "output": output, "error": "", "returncode": 0}
 
     @pytest.mark.asyncio
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -723,7 +745,9 @@ class TestOCITools:
         assert existing.read_bytes() == b"original contents"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("operation", ["list", "sync --src-dir example --dry-run"])
+    @pytest.mark.parametrize(
+        "operation", ["list", "sync --src-dir example --dry-run --prefix --dest-dir"]
+    )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
     async def test_run_oci_command_preserves_ordinary_object_storage_command(
         self, mock_run, operation

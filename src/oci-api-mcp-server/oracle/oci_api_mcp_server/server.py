@@ -16,6 +16,7 @@ import sys
 from textwrap import dedent
 from typing import Annotated
 
+from click import Group, UsageError
 from fastmcp import FastMCP
 from oracle_mcp_common import (
     AuthType,
@@ -45,9 +46,14 @@ _OCI_HELP_COMMAND_ERROR = "OCI help accepts command paths only without options o
 _OCI_COMMAND_ERROR = "OCI command contains a server-managed global option"
 _OCI_CLI_VERSION = "3.96.0"
 _OBJECT_GET_PATH = ("os", "object", "get")
+_OBJECT_SYNC_PATH = ("os", "object", "sync")
 _OBJECT_GET_DESTINATION_ERROR = (
     "Object Storage downloads require stdout. Specify the destination once, use --file -, "
     "and supply options directly without --from-json."
+)
+_OBJECT_SYNC_DESTINATION_ERROR = (
+    "Object Storage sync supports uploads only. "
+    "Use --src-dir and supply options directly without --from-json."
 )
 
 
@@ -120,39 +126,58 @@ def _parse_oci_command(command: str) -> list[str]:
     return command_tokens
 
 
-def _validate_object_get_destination(command_tokens: list[str]) -> None:
-    file_values = []
-    for index, token in enumerate(command_tokens):
-        option, separator, value = token.partition("=")
-        if option == "--from-json":
-            # The CLI accepts destinations through JSON defaults.
-            raise ValueError(_OBJECT_GET_DESTINATION_ERROR)
-        if option == "--file":
-            if not separator and index + 1 < len(command_tokens):
-                value = command_tokens[index + 1]
-            file_values.append(value)
+def _parse_object_storage_options(
+    command_path: tuple[str, ...], command_tokens: list[str]
+) -> tuple[dict[str, object], list[str | None]]:
+    from oci_cli import dynamic_loader
+    from oci_cli.cli_root import cli as oci_cli
 
-    if file_values != ["-"]:
-        raise ValueError(_OBJECT_GET_DESTINATION_ERROR)
+    dynamic_loader.load_service("os")
+    command = oci_cli
+    remaining = command_tokens.copy()
+
+    # Use the pinned CLI's raw parser at each command level. Click's full context
+    # parsing also runs callbacks and conversions, which can open destination files.
+    for name in command_path:
+        context = command.context_class(command, **command.context_settings)
+        _, remaining, _ = command.make_parser(context).parse_args(remaining)
+        if not isinstance(command, Group) or not remaining or remaining[0] != name:
+            raise UsageError("Unexpected Object Storage command path")
+        command = command.commands[name]
+        remaining = remaining[1:]
+
+    context = command.context_class(command, **command.context_settings)
+    options, extra_args, option_order = command.make_parser(context).parse_args(remaining)
+    if extra_args:
+        raise UsageError("Unexpected Object Storage command arguments")
+    return options, [option.name for option in option_order]
 
 
 def _validate_object_storage_download(
     command_path: tuple[str, ...], command_tokens: list[str]
 ) -> None:
-    if command_path == _OBJECT_GET_PATH:
-        _validate_object_get_destination(command_tokens)
-    elif command_path == ("os", "object", "bulk-download"):
+    if command_path == ("os", "object", "bulk-download"):
         raise ValueError(
             "Object Storage bulk-download is not supported. "
             "Use os object get with --file - for one object."
         )
-    elif command_path == ("os", "object", "sync") and any(
-        token.partition("=")[0] in {"--dest-dir", "--from-json"} for token in command_tokens
-    ):
-        raise ValueError(
-            "Object Storage sync supports uploads only. "
-            "Use --src-dir and supply options directly without --from-json."
-        )
+    if command_path not in (_OBJECT_GET_PATH, _OBJECT_SYNC_PATH):
+        return
+
+    is_get = command_path == _OBJECT_GET_PATH
+    error_message = _OBJECT_GET_DESTINATION_ERROR if is_get else _OBJECT_SYNC_DESTINATION_ERROR
+    try:
+        options, option_order = _parse_object_storage_options(command_path, command_tokens)
+    except UsageError as exc:
+        raise ValueError(error_message) from exc
+
+    # JSON defaults can supply a destination omitted from the command line.
+    if "from_json" in options:
+        raise ValueError(error_message)
+    if is_get and (options.get("file") != "-" or option_order.count("file") != 1):
+        raise ValueError(error_message)
+    if not is_get and "dest_dir" in options:
+        raise ValueError(error_message)
 
 
 def _get_optional_oci_auth_args(
@@ -389,7 +414,8 @@ def run_oci_command(
 
         try:
             response["output"] = json.loads(result.stdout)
-        except (TypeError, json.JSONDecodeError):
+        except (TypeError, ValueError):
+            # Keep the text when decoding fails or an integer exceeds Python's limit.
             pass
 
         return response

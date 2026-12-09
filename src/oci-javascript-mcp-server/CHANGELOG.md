@@ -4,8 +4,9 @@
 
 ### Fixed
 
-- Use supported Podman network cleanup commands, tolerate already removed networks,
-  and preserve command failures when the network is still present.
+- Remove the execution network with `podman network rm` so cleanup works on
+  versions that do not support `--ignore`. Exit code 1 means the network is
+  already absent. Other removal errors are reported.
 
 ## 0.2.0
 

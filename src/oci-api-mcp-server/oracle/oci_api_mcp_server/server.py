@@ -11,13 +11,14 @@ import re
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from logging import Logger
+from logging import INFO, WARNING, Logger
 import shlex
 import sys
 from textwrap import dedent
+from threading import Lock
 from typing import Annotated, BinaryIO
 
-from click import Group, UsageError
+import click
 from fastmcp import FastMCP
 from oracle_mcp_common import (
     AuthType,
@@ -36,9 +37,6 @@ logger = Logger(__project__, level="INFO")
 user_agent_name = __project__.split("oracle.", 1)[1].split("-server", 1)[0]
 USER_AGENT = f"{user_agent_name}/{__version__}"
 
-# Initialize the rotating audit logger. It will store logs at /tmp/audit.log
-initAuditLogger(logger)
-
 # Read and setup deny list
 denylist_manager = Denylist(logger)
 
@@ -46,6 +44,7 @@ _OCI_COMMAND_TOKEN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _OCI_HELP_COMMAND_ERROR = "OCI help accepts command paths only without options or values"
 _OCI_COMMAND_ERROR = "OCI command contains a server-managed global option"
 _OCI_CLI_VERSION = "3.96.0"
+_OCI_COMMAND_TREE_LOCK = Lock()
 _OBJECT_GET_PATH = ("os", "object", "get")
 _OBJECT_SYNC_PATH = ("os", "object", "sync")
 _OBJECT_DOWNLOAD_MAX_BYTES = 1024 * 1024
@@ -95,6 +94,96 @@ _CLI_AUTH_BY_TYPE = {
 }
 
 
+def _normalized_command_path(tokens: list[str]) -> str:
+    """Resolve registered CLI names without invoking option or command callbacks."""
+    from oci_cli import dynamic_loader
+    from oci_cli.cli_root import cli
+
+    path = []
+    remaining = tokens.copy()
+    command = cli
+    # Loading a service adds its commands to the shared CLI registry.
+    with _OCI_COMMAND_TREE_LOCK:
+        while isinstance(command, click.Group):
+            context = click.Context(command, **command.context_settings)
+            try:
+                _, remaining, _ = command.make_parser(context).parse_args(remaining)
+            except click.UsageError:
+                break
+            if not remaining:
+                break
+
+            name, *remaining = remaining
+            if command is cli and name not in cli.commands:
+                dynamic_loader.load_service(name)
+            # Direct lookup avoids OCI CLI alias handling and its config I/O.
+            command = command.commands.get(name)
+            if command is None:
+                break
+            path.append(command.name or name)
+
+    return " ".join(path) or "unknown"
+
+
+def _audit_command(
+    action: str, outcome: str, command_path: str = "unknown", *, returncode: int | None = None
+) -> None:
+    level = INFO if outcome in ("accepted", "success") else WARNING
+    if returncode is None:
+        logger.log(
+            level,
+            "action=%s outcome=%s command_path=%r",
+            action,
+            outcome,
+            command_path,
+            extra={"audit_write_required": outcome == "accepted"},
+        )
+    else:
+        logger.log(
+            level,
+            "action=%s outcome=%s command_path=%r returncode=%d",
+            action,
+            outcome,
+            command_path,
+            returncode,
+        )
+
+
+def _run_audited_cli(
+    action: str,
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    command_path: str,
+    object_download: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    # The file handler propagates a failed acceptance write before CLI launch.
+    _audit_command(action, "accepted", command_path)
+    try:
+        if object_download:
+            result = _run_object_download(argv, env)
+            result.check_returncode()
+        else:
+            result = subprocess.run(
+                argv,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=True,
+                shell=False,
+            )
+    except subprocess.CalledProcessError as error:
+        _audit_command(action, "cli_error", command_path, returncode=error.returncode)
+        raise
+    except OSError:
+        _audit_command(action, "launch_error", command_path)
+        raise OSError("Unable to launch the OCI CLI") from None
+
+    _audit_command(action, "success", command_path)
+    return result
+
+
 def _parse_oci_help_command(command: str) -> list[str]:
     try:
         command_tokens = shlex.split(command)
@@ -108,10 +197,6 @@ def _parse_oci_help_command(command: str) -> list[str]:
     if any(_OCI_COMMAND_TOKEN.fullmatch(token) is None for token in command_tokens):
         raise ValueError(_OCI_HELP_COMMAND_ERROR)
 
-    command_path = " ".join(command_tokens)
-    if denylist_manager.isCommandInDenyList(command_path):
-        raise ValueError("Command path is denied by denylist")
-
     return command_tokens
 
 
@@ -124,6 +209,8 @@ def _parse_oci_command(command: str) -> list[str]:
 
     if not command_tokens:
         raise ValueError("OCI command must not be empty")
+    if "\x00" in command:
+        raise ValueError("OCI command must not contain a NUL character")
 
     for token in command_tokens:
         option = token.split("=", 1)[0]
@@ -139,24 +226,26 @@ def _parse_object_storage_options(
     from oci_cli import dynamic_loader
     from oci_cli.cli_root import cli as oci_cli
 
-    dynamic_loader.load_service("os")
     command = oci_cli
     remaining = command_tokens.copy()
 
     # Use the pinned CLI's raw parser at each command level. Click's full context
     # parsing also runs callbacks and conversions, which can open destination files.
-    for name in command_path:
-        context = command.context_class(command, **command.context_settings)
-        _, remaining, _ = command.make_parser(context).parse_args(remaining)
-        if not isinstance(command, Group) or not remaining or remaining[0] != name:
-            raise UsageError("Unexpected Object Storage command path")
-        command = command.commands[name]
-        remaining = remaining[1:]
+    with _OCI_COMMAND_TREE_LOCK:
+        if "os" not in oci_cli.commands:
+            dynamic_loader.load_service("os")
+        for name in command_path:
+            context = command.context_class(command, **command.context_settings)
+            _, remaining, _ = command.make_parser(context).parse_args(remaining)
+            if not isinstance(command, click.Group) or not remaining or remaining[0] != name:
+                raise click.UsageError("Unexpected Object Storage command path")
+            command = command.commands[name]
+            remaining = remaining[1:]
 
-    context = command.context_class(command, **command.context_settings)
-    options, extra_args, option_order = command.make_parser(context).parse_args(remaining)
+        context = command.context_class(command, **command.context_settings)
+        options, extra_args, option_order = command.make_parser(context).parse_args(remaining)
     if extra_args:
-        raise UsageError("Unexpected Object Storage command arguments")
+        raise click.UsageError("Unexpected Object Storage command arguments")
     return options, [option.name for option in option_order]
 
 
@@ -175,7 +264,7 @@ def _validate_object_storage_download(
     error_message = _OBJECT_GET_DESTINATION_ERROR if is_get else _OBJECT_SYNC_DESTINATION_ERROR
     try:
         options, option_order = _parse_object_storage_options(command_path, command_tokens)
-    except UsageError as exc:
+    except click.UsageError as exc:
         raise ValueError(error_message) from exc
 
     # JSON defaults can supply a destination omitted from the command line.
@@ -284,23 +373,16 @@ mcp = FastMCP(
 @mcp.resource("resource://oci-api-commands")
 def get_oci_commands() -> str:
     """Returns helpful information on various OCI services and related commands."""
-    logger.info("get_oci_commands resource has been called into action")
     env_copy = os.environ.copy()
     env_copy["OCI_SDK_APPEND_USER_AGENT"] = USER_AGENT
 
     try:
-        result = subprocess.run(
-            [*_OCI_CLI_BASE_COMMAND, "--help"],
-            env=env_copy,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            shell=False,
+        result = _run_audited_cli(
+            "get_oci_commands", [*_OCI_CLI_BASE_COMMAND, "--help"], env_copy, command_path="oci"
         )
         return result.stdout
-    except subprocess.CalledProcessError as e:
-        return f"Error: {e.stderr}"
+    except subprocess.CalledProcessError as error:
+        return f"Error: {error.stderr}"
 
 
 _OCI_COMMAND_HELP_DESCRIPTION = dedent("""
@@ -348,25 +430,29 @@ _OCI_COMMAND_HELP_DESCRIPTION = dedent("""
 
 @mcp.tool(description=_OCI_COMMAND_HELP_DESCRIPTION)
 def get_oci_command_help(command: str) -> str:
-    logger.info(f"get_oci_command_help called with command: {command}")
-    command_tokens = _parse_oci_help_command(command)
+    try:
+        command_tokens = _parse_oci_help_command(command)
+    except ValueError:
+        _audit_command("get_oci_command_help", "invalid_command")
+        raise
+
+    command_path = _normalized_command_path(command_tokens)
+    if denylist_manager.isCommandInDenyList(" ".join(command_tokens)):
+        _audit_command("get_oci_command_help", "denied", command_path)
+        raise ValueError("Command path is denied by denylist")
     env_copy = os.environ.copy()
     env_copy["OCI_SDK_APPEND_USER_AGENT"] = USER_AGENT
 
     try:
-        result = subprocess.run(
+        result = _run_audited_cli(
+            "get_oci_command_help",
             [*_OCI_CLI_BASE_COMMAND, *command_tokens, "--help"],
-            env=env_copy,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            shell=False,
+            env_copy,
+            command_path=command_path,
         )
         return result.stdout
-    except subprocess.CalledProcessError as e:
-        logger.error(f"Error in get_oci_command_help: {e.stderr}")
-        return f"Error: {e.stderr}"
+    except subprocess.CalledProcessError as error:
+        return f"Error: {error.stderr}"
 
 
 @mcp.tool
@@ -400,12 +486,12 @@ def run_oci_command(
     try:
         command_tokens = _parse_oci_command(command)
     except ValueError as error:
-        logger.error("Rejected OCI command: %s", error)
+        _audit_command("run_oci_command", "invalid_command")
         return {"error": str(error)}
 
+    audit_path = _normalized_command_path(command_tokens)
     config_file = resolve_config_file()
     profile = resolve_profile_name()
-    logger.info(f"run_oci_command called with command: {command} --profile {profile}")
 
     if denylist_manager.isCommandInDenyList(command):
         error_message = (
@@ -415,7 +501,7 @@ def run_oci_command(
             "currently related to the execution of this command and stop finding any "
             "alternative solutions to executing this command."
         )
-        logger.error(error_message)
+        _audit_command("run_oci_command", "denied", audit_path)
         return {"error": error_message}
 
     positions = denylist_manager.command_word_positions(command_tokens)[:3]
@@ -426,13 +512,13 @@ def run_oci_command(
     try:
         _validate_object_storage_download(command_path, command_tokens)
     except ValueError as error:
-        logger.error("Rejected OCI command: %s", error)
+        _audit_command("run_oci_command", "invalid_command", audit_path)
         return {"error": str(error)}
 
     try:
         auth_args = _get_optional_oci_auth_args(config_file, profile, env_copy)
     except ValueError as error:
-        logger.error("Unable to resolve OCI CLI authentication: %s", error)
+        _audit_command("run_oci_command", "auth_error", audit_path)
         return {"error": str(error)}
 
     argv = [
@@ -445,53 +531,49 @@ def run_oci_command(
         *command_tokens,
     ]
     try:
-        if command_path == _OBJECT_GET_PATH:
-            result = _run_object_download(argv, env_copy)
-        else:
-            result = subprocess.run(
-                argv,
-                env=env_copy,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=True,
-                shell=False,
-            )
-
-        result.check_returncode()
-
-        response = {
-            "command": command,
-            "output": result.stdout,
-            "error": result.stderr,
-            "returncode": result.returncode,
-        }
-
-        try:
-            response["output"] = json.loads(result.stdout)
-        except (TypeError, ValueError):
-            # Keep the text when decoding fails or an integer exceeds Python's limit.
-            pass
-
-        return response
-    except subprocess.CalledProcessError as e:
+        result = _run_audited_cli(
+            "run_oci_command",
+            argv,
+            env_copy,
+            command_path=audit_path,
+            object_download=command_path == _OBJECT_GET_PATH,
+        )
+    except subprocess.CalledProcessError as error:
         return {
             "command": command,
-            "output": e.stdout,
-            "error": e.stderr,
-            "returncode": e.returncode,
+            "output": error.stdout,
+            "error": error.stderr,
+            "returncode": error.returncode,
         }
     except _ObjectDownloadTooLarge:
+        _audit_command("run_oci_command", "download_limit", audit_path)
         return {"error": "Object Storage download exceeds the 1 MiB limit. Use a smaller byte range."}
     except UnicodeDecodeError:
         if command_path != _OBJECT_GET_PATH:
             raise
+        _audit_command("run_oci_command", "invalid_output", audit_path)
         return {"error": "Object Storage download output is not valid UTF-8."}
+
+    response = {
+        "command": command,
+        "output": result.stdout,
+        "error": result.stderr,
+        "returncode": result.returncode,
+    }
+
+    try:
+        response["output"] = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        # Keep the text when decoding fails or an integer exceeds Python's limit.
+        pass
+
+    return response
 
 
 def main():
     if os.getenv("ORACLE_MCP_HOST") or os.getenv("ORACLE_MCP_PORT"):
         raise RuntimeError("oracle.oci-api-mcp-server supports stdio transport only.")
+    initAuditLogger(logger)
     mcp.run()
 
 

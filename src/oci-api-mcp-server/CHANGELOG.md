@@ -9,9 +9,19 @@
   response and reports an error for oversized downloads or invalid UTF-8.
   Host file destinations, bulk downloads, and sync downloads are unsupported.
   Upload-only sync requires direct options.
+- Limit native stdio server support to Linux and macOS for private audit logging.
 
 ### Security
 
+- Record tool names, command paths, and outcomes in the audit log while omitting
+  options, argument values, profile names, and CLI output.
+- Store active and rotated logs under `~/.oci-api-mcp-server/` by default.
+  Set `OCI_API_MCP_AUDIT_LOG_DIR` to use a different owner-only directory. On
+  macOS, reject ACL entries that grant access to the audit destination.
+- Reject commands containing a NUL character before invoking the OCI CLI and
+  record them as invalid in the audit log.
+- Require a successful acceptance audit write before launching the OCI CLI.
+  Record CLI launch failures without exception text.
 - Block `os object bulk-upload` and `session export` in the OCI API MCP
   command denylist.
 

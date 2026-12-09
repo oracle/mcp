@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Validate Object Storage namespace names before invoking SDK operations so
+  requests use the intended OCI HTTPS endpoint. Operations such as
+  `getNamespace` continue to work without a namespace name.
+
 - Use one elapsed-time budget for Podman cleanup. After a command times out,
   wait for it to close within the remaining grace period, even if signalling
   fails. A CLI still running at the six-second guard can outlive the tool reply.

@@ -221,6 +221,92 @@ test("isolate preserves the remaining subsecond session deadline", async t => {
   assert.equal(result.result, null);
 });
 
+test("Podman cleanup deadline survives a backward wall-clock adjustment", async t => {
+  const spawn = childProcess.spawn;
+  const wallNow = Date.now.bind(Date);
+  const elapsedNow = performance.now.bind(performance);
+  let wallAdjustment = 0;
+  let elapsedAdjustment = 0;
+  t.mock.method(Date, "now", () => wallNow() + wallAdjustment);
+  t.mock.method(performance, "now", () => elapsedNow() + elapsedAdjustment);
+
+  let removalTimeout: number | undefined;
+  let startingRemoval = false;
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (startingRemoval) {
+      removalTimeout = delay;
+      startingRemoval = false;
+    }
+    return schedule(callback, delay, ...args);
+  }) as typeof setTimeout);
+  t.mock.method(childProcess, "spawn", (command: string, args: string[], options: childProcess.SpawnOptions) => {
+    if (args[0] !== "rm" && !(args[0] === "network" && args[1] === "rm")) {
+      return spawn(command, args, options);
+    }
+    const child = new EventEmitter();
+    startingRemoval = args[0] === "network";
+    queueMicrotask(() => {
+      if (args[0] === "rm") {
+        elapsedAdjustment += 4000;
+        wallAdjustment -= 6000;
+      } else {
+        elapsedAdjustment += 2000;
+      }
+      child.emit("close", 0);
+    });
+    return child as childProcess.ChildProcess;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const result = await runJavaScript("42", { hostRpc: async () => null });
+  assert.ok(removalTimeout !== undefined && removalTimeout > 0 && removalTimeout <= 1000,
+    `remaining network removal timeout: ${removalTimeout} ms`);
+  assert.equal(result.error?.message, "isolation provider cleanup failed");
+});
+
+test("Podman cleanup waits for close after a signal error", async t => {
+  const spawn = childProcess.spawn;
+  const schedule = globalThis.setTimeout;
+  let startingRemoval = false;
+  let sawSignalError = false;
+  let closed = false;
+  t.mock.method(globalThis, "setTimeout", ((callback: () => void, delay?: number, ...args: unknown[]) => {
+    if (startingRemoval) {
+      startingRemoval = false;
+      return schedule(callback, 10, ...args);
+    }
+    return schedule(callback, delay, ...args);
+  }) as typeof setTimeout);
+  t.mock.method(childProcess, "spawn", (command: string, args: string[], options: childProcess.SpawnOptions) => {
+    if (!(args[0] === "network" && args[1] === "rm")) return spawn(command, args, options);
+    const child = new childProcess.ChildProcess();
+    startingRemoval = true;
+    const signalFails = () => {
+      sawSignalError = true;
+      child.emit("error", new Error("signal failed"));
+      schedule(() => { closed = true; child.emit("close", 1); }, 30);
+      return false;
+    };
+    Object.defineProperty(child, "pid", { value: 12345 });
+    if (process.platform === "win32") t.mock.method(child, "kill", signalFails);
+    else t.mock.method(process, "kill", (pid: number) => {
+      assert.equal(pid, -12345);
+      return signalFails();
+    });
+    queueMicrotask(() => child.emit("spawn"));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  const result = await runJavaScript("42", { hostRpc: async () => null });
+  assert.equal(result.error?.message, "isolation provider cleanup failed");
+  assert.equal(sawSignalError, true);
+  assert.equal(closed, true, "command must close before the tool returns");
+});
+
 test("Podman provider rejects unsafe executable and image inputs", () => {
   assert.throws(() => new PodmanIsolationProvider({ cliPath: "" }), /CLI path is invalid/);
   assert.throws(
@@ -319,7 +405,7 @@ for (const scenario of [
 
 test("Podman cleanup deadline prevents later commands after its budget", async t => {
   let now = 1000;
-  t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   let removeCalls = 0;
   t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
     const child = new EventEmitter();

@@ -4,8 +4,9 @@
 
 ### Fixed
 
-- Share one deadline across Podman cleanup commands and wait for timed-out CLIs
-  to close before returning, avoiding cleanup work continuing after the tool reply.
+- Use one elapsed-time budget for Podman cleanup. After a command times out,
+  wait for it to close within the remaining grace period, even if signalling
+  fails. A CLI still running at the six-second guard can outlive the tool reply.
 
 - Remove the execution network with `podman network rm` so cleanup works on
   versions that do not support `--ignore`. Exit code 1 means the network is

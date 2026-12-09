@@ -219,7 +219,9 @@ budget measured with a monotonic clock. Each command uses the smaller of its
 own limit and the remaining cleanup budget. On timeout, the provider attempts
 to kill the CLI (its process group on POSIX) and waits for close within the
 remaining time before the sandbox's six-second termination guard. A CLI still
-running at that point can outlive the tool reply. Exhausting
+running at that point can outlive the tool reply. If network creation is still
+pending after startup times out, cleanup waits for the create command to close
+before removing the network, using the same cleanup budget. Exhausting
 the budget is reported as a cleanup failure and can leave resources for operator
 recovery; it is not a successful script or cleanup result. The container and isolate
 receive reflection metadata and a narrow RPC bridge, but no credential or

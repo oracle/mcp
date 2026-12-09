@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { credentials } from "@grpc/grpc-js";
 import { generate } from "selfsigned";
-import { MAX_RESULT_BYTES, positiveIntegerEnv } from "../sandbox-common.ts";
+import { MAX_RESULT_BYTES, positiveIntegerEnv, withDeadline } from "../sandbox-common.ts";
 import type { IsolationExecution, IsolationProvider } from "../types.ts";
 import { startGrpcExecution } from "./grpc-execution.ts";
 
@@ -137,6 +137,10 @@ export class PodmanIsolationProvider implements IsolationProvider {
       stopping = true;
       const cleanupDeadlineMs = performance.now() + PROVIDER_CLEANUP_TIMEOUT_MS;
       await ready;
+      if (startupError instanceof PodmanCloseTimeout) {
+        // Removing the network before its creator closes could miss a later creation.
+        await withDeadline(startupError.closed, cleanupDeadlineMs - performance.now());
+      }
       await active?.terminate();
       if (child) {
         if (completed && !closed) {
@@ -222,6 +226,15 @@ function createTlsBootstrap() {
   };
 }
 
+class PodmanCloseTimeout extends Error {
+  readonly closed: Promise<void>;
+
+  constructor(child: ChildProcess) {
+    super("Podman command timed out");
+    this.closed = new Promise(resolve => child.once("close", () => resolve()));
+  }
+}
+
 function runPodman(
   command: string,
   args: string[],
@@ -262,7 +275,7 @@ function runPodman(
     let timeout = setTimeout(() => {
       timedOut = true;
       const joinMs = Math.max(0, deadlineMs + PODMAN_CLOSE_GRACE_MS - performance.now());
-      timeout = setTimeout(() => finish(new Error("Podman command timed out")), joinMs);
+      timeout = setTimeout(() => finish(new PodmanCloseTimeout(child)), joinMs);
       timeout.unref();
       try {
         killChildTree(child);

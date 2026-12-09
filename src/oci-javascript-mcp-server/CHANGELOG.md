@@ -10,7 +10,8 @@
 
 - Remove the execution network with `podman network rm` so cleanup works on
   versions that do not support `--ignore`. Exit code 1 means the network is
-  already absent. Other removal errors are reported.
+  already absent. Other removal errors are reported. Cleanup waits for a pending
+  network create to close before removal and reports failure if the budget expires.
 
 ## 0.2.0
 

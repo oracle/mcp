@@ -580,6 +580,8 @@ class TestOCITools:
             "--debug compute instance list",
             "compute instance list --debug=true",
             "compute instance list -d",
+            "compute instance list --opc-request-id -demo -d",
+            "compute instance list --opc-request-id=-demo -d",
             "-dd compute instance list",
             "compute -hd instance list",
             "compute instance -dh list",
@@ -597,6 +599,27 @@ class TestOCITools:
 
         assert result == {"error": "OCI command contains a server-managed global option"}
         mock_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "options",
+        [
+            ["--opc-request-id", "-demo"],
+            ["--opc-request-id=-demo"],
+        ],
+    )
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_accepts_dash_prefixed_option_value(self, mock_run, options):
+        args = ["compute", "instance", "list", *options]
+        command = " ".join(args)
+        mock_run.return_value = MagicMock(stdout="{}", stderr="", returncode=0)
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert result == {"command": command, "output": {}, "error": "", "returncode": 0}
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0][-len(args):] == args
 
     @pytest.mark.asyncio
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")

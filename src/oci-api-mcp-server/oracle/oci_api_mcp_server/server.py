@@ -109,12 +109,26 @@ def _parse_oci_command(command: str) -> list[str]:
     if not command_tokens:
         raise ValueError("OCI command must not be empty")
 
+    expecting_value = False
+    parsing_global_options = True
     for token in command_tokens:
-        option = token.split("=", 1)[0]
-        # Click scans single-dash tokens for short flags, including grouped flags.
-        is_short_option = token.startswith("-") and not token.startswith("--")
-        if option in _SERVER_MANAGED_OCI_OPTIONS or (is_short_option and "d" in token[1:]):
+        option, equals, _ = token.partition("=")
+        if option in _SERVER_MANAGED_OCI_OPTIONS:
             raise ValueError(_OCI_COMMAND_ERROR)
+
+        # Click consumes a required option value even when it begins with a dash.
+        if expecting_value:
+            expecting_value = False
+            continue
+
+        parsing_global_options = parsing_global_options and token != "--"
+        is_short_option = token.startswith("-") and not token.startswith("--")
+        if is_short_option and "d" in token[1:]:
+            raise ValueError(_OCI_COMMAND_ERROR)
+
+        expecting_value = (
+            parsing_global_options and not equals and option in Denylist._global_options_with_values
+        )
 
     return command_tokens
 

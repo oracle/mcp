@@ -150,7 +150,8 @@ export class PodmanIsolationProvider implements IsolationProvider {
         if (!closed) await waitForClose(close, 500);
         if (!closed) errors.push(new Error("sandbox runner did not close"));
       }
-      await removePodmanNetwork(this.#cliPath, network, cleanupDeadlineMs)
+      // network rm exits with 1 when the network is already absent.
+      await runPodman(this.#cliPath, ["network", "rm", network], [0, 1], cleanupDeadlineMs)
         .catch(error => errors.push(error));
       if (errors.length > 0) {
         throw errors[0];
@@ -220,31 +221,12 @@ function createTlsBootstrap() {
   };
 }
 
-async function removePodmanNetwork(
-  command: string,
-  network: string,
-  deadlineMs: number
-): Promise<void> {
-  const exists = () => runPodman(command, ["network", "exists", network], [0, 1], deadlineMs);
-  if (await exists() === 1) {
-    return;
-  }
-  try {
-    await runPodman(command, ["network", "rm", network], [0], deadlineMs);
-  } catch (error) {
-    // Another cleanup may have removed the network after the first check.
-    if (await exists() !== 1) {
-      throw error;
-    }
-  }
-}
-
 function runPodman(
   command: string,
   args: string[],
   successfulExitCodes: readonly number[] = [0],
   deadlineMs = Date.now() + PODMAN_COMMAND_TIMEOUT_MS
-): Promise<number> {
+): Promise<void> {
   const timeoutMs = Math.min(PODMAN_COMMAND_TIMEOUT_MS, deadlineMs - Date.now());
   if (timeoutMs <= 0) {
     return Promise.reject(new Error("Podman cleanup deadline exceeded"));
@@ -257,13 +239,13 @@ function runPodman(
       stdio: "ignore",
       detached: process.platform !== "win32"
     });
-    const finish = (error?: Error, code = 0) => {
+    const finish = (error?: Error) => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimeout(timeout);
-      error ? reject(error) : resolve(code);
+      error ? reject(error) : resolve();
     };
     child.once("error", () => finish(new Error("Podman command failed")));
     child.once("close", code => finish(
@@ -271,8 +253,7 @@ function runPodman(
         ? new Error("Podman command timed out")
         : successfulExitCodes.includes(code ?? -1)
         ? undefined
-        : new Error("Podman command exited unsuccessfully"),
-      code ?? -1
+        : new Error("Podman command exited unsuccessfully")
     ));
     const timeout = setTimeout(() => {
       timedOut = true;

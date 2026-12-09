@@ -44,6 +44,25 @@ The server also uses an empty OCI CLI RC file, so command and parameter aliases,
 defaults, and settings from a user CLI RC file are not applied.
 Use least-privilege IAM and protect secrets.
 
+### Command argument examples
+
+For `generative-ai imported-model create-from-objectstorage`, set the source bucket's
+region in the `region` field of `--from-json`. The Generative AI API client uses the
+server-configured region.
+
+```text
+generative-ai imported-model create-from-objectstorage --from-json '{
+  "compartmentId": "<compartment-ocid>",
+  "namespace": "<object-storage-namespace>",
+  "bucketName": "<bucket-name>",
+  "prefixName": "<model-prefix>",
+  "region": "us-phoenix-1"
+}'
+```
+
+Use `--option=value` when a subcommand option value begins with a dash. For example,
+pass `--display-name=-daily` to filter by the display name `-daily`.
+
 ## Third-Party APIs
 
 Developers choosing to distribute a binary implementation of this project are responsible for obtaining and providing all required licenses and copyright notices for the third-party code used in order to ensure compliance with their respective open source licenses.

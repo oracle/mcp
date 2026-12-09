@@ -9,15 +9,17 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 from unittest.mock import ANY, MagicMock, patch
 
 import click
 import pytest
+from click.testing import CliRunner
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from oci.config import DEFAULT_LOCATION
-from oci_cli import dynamic_loader
+from oci_cli import cli_root, cli_util, dynamic_loader
 from oci_cli.cli_root import cli as oci_cli
 import oracle.oci_api_mcp_server.server as server
 from oracle.oci_api_mcp_server import __project__
@@ -577,9 +579,11 @@ class TestOCITools:
             "compute instance list --config-file=/tmp/config",
             "--region us-phoenix-1 compute instance list",
             "compute instance list --region=us-phoenix-1",
+            "generative-ai imported-model create-from-objectstorage -- --region us-phoenix-1",
             "--debug compute instance list",
             "compute instance list --debug=true",
             "compute instance list -d",
+            "compute instance list --display-name -daily",
             "compute instance list --opc-request-id -demo -d",
             "compute instance list --opc-request-id=-demo -d",
             "-dd compute instance list",
@@ -606,6 +610,7 @@ class TestOCITools:
         [
             ["--opc-request-id", "-demo"],
             ["--opc-request-id=-demo"],
+            ["--display-name=-daily"],
         ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -620,6 +625,61 @@ class TestOCITools:
         assert result == {"command": command, "output": {}, "error": "", "returncode": 0}
         mock_run.assert_called_once()
         assert mock_run.call_args.args[0][-len(args):] == args
+
+    @pytest.mark.asyncio
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_keeps_model_import_source_and_api_regions_separate(
+        self, mock_run, monkeypatch
+    ):
+        operator_region = "us-ashburn-1"
+        source_region = "us-phoenix-1"
+        args = [
+            "generative-ai",
+            "imported-model",
+            "create-from-objectstorage",
+            "--from-json",
+            json.dumps(
+                {
+                    "compartmentId": "ocid1.compartment.oc1..example",
+                    "namespace": "example-namespace",
+                    "bucketName": "example-bucket",
+                    "prefixName": "example-model",
+                    "region": source_region,
+                }
+            ),
+        ]
+        monkeypatch.setenv("OCI_CLI_REGION", operator_region)
+        mock_run.return_value = MagicMock(stdout="{}", stderr="", returncode=0)
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": shlex.join(args)})).data
+
+        assert result["returncode"] == 0
+        mock_run.assert_called_once()
+        cli_args = mock_run.call_args.args[0]
+        assert cli_args[-len(args):] == args
+        cli_region = mock_run.call_args.kwargs["env"]["OCI_CLI_REGION"]
+        assert cli_region == operator_region
+
+        # Run the forwarded arguments through the pinned CLI with a fake SDK client.
+        dynamic_loader.load_service("generative-ai")
+        sdk_client = MagicMock()
+        with (
+            patch.dict(os.environ, {"OCI_CLI_REGION": cli_region}, clear=True),
+            # The CLI replaces Click's error formatter during invocation.
+            patch.object(click.UsageError, "show", click.UsageError.show),
+            patch.object(cli_root, "check_key_for_security"),
+            patch.object(cli_util, "build_client", return_value=sdk_client) as build_client,
+            patch.object(cli_util, "render_response"),
+        ):
+            cli_result = CliRunner().invoke(oci_cli, cli_args[1:])
+
+        assert cli_result.exit_code == 0, cli_result.output
+        build_client.assert_called_once()
+        assert build_client.call_args.args[2].obj["region"] == operator_region
+        sdk_client.create_imported_model.assert_called_once()
+        request = sdk_client.create_imported_model.call_args.kwargs["create_imported_model_details"]
+        assert request["dataSource"]["region"] == source_region
 
     @pytest.mark.asyncio
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")

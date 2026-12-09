@@ -5,6 +5,7 @@ https://oss.oracle.com/licenses/upl.
 """
 
 import importlib.metadata
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -36,6 +37,14 @@ DENYLIST_GENERATOR = runpy.run_path(
 
 
 class TestOCITools:
+    @pytest.fixture
+    def mock_download_process(self):
+        with patch("oracle.oci_api_mcp_server.server.subprocess.Popen") as mock_popen:
+            process = mock_popen.return_value.__enter__.return_value
+            process.stderr = BytesIO()
+            process.wait.return_value = 0
+            yield mock_popen, process
+
     @pytest.fixture(autouse=True)
     def clear_oci_cli_auth(self, monkeypatch):
         for name in (
@@ -623,30 +632,35 @@ class TestOCITools:
             ("--region us-ashburn-1 os object get", "example.txt", "--file=-"),
             ("os object get", "--file", "--file -"),
             ("os object get", "--from-json", "--file=-"),
+            ("--opc-client-request-id get os object get", "example.txt", "--file -"),
         ],
     )
-    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
     async def test_run_oci_command_downloads_object_to_stdout(
-        self, mock_run, command_path, object_name, file_option
+        self, mock_download_process, command_path, object_name, file_option
     ):
         command = f"{command_path} --bucket-name raw-request --name {object_name} {file_option}"
-        mock_run.return_value = MagicMock(stdout="Object text\n", stderr="", returncode=0)
+        mock_popen, process = mock_download_process
+        process.stdout = BytesIO(b"Object text\n")
 
         async with Client(mcp) as client:
             result = (await client.call_tool("run_oci_command", {"command": command})).data
 
         assert result == {"command": command, "output": "Object text\n", "error": "", "returncode": 0}
-        mock_run.assert_called_once()
-        assert mock_run.call_args.args[0][-len(shlex.split(command)) :] == shlex.split(command)
+        expected_args = [
+            *shlex.split(command_path), "--no-multipart", "--bucket-name", "raw-request",
+            "--name", object_name, *shlex.split(file_option),
+        ]
+        mock_popen.assert_called_once()
+        assert mock_popen.call_args.args[0][-len(expected_args) :] == expected_args
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
-    async def test_run_oci_command_returns_text_when_json_integer_exceeds_limit(self, mock_run):
+    async def test_run_oci_command_returns_text_when_json_integer_exceeds_limit(
+        self, mock_download_process
+    ):
         command = "os object get --bucket-name bucket --name example.txt --file -"
         output = "8" * (sys.int_info.default_max_str_digits + 1)
-        mock_run.return_value = subprocess.CompletedProcess(
-            args=[], returncode=0, stdout=output, stderr=""
-        )
+        _, process = mock_download_process
+        process.stdout = BytesIO(output.encode("ascii"))
 
         previous_limit = sys.get_int_max_str_digits()
         sys.set_int_max_str_digits(sys.int_info.default_max_str_digits)
@@ -659,16 +673,94 @@ class TestOCITools:
         assert result == {"command": command, "output": output, "error": "", "returncode": 0}
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
-    async def test_run_oci_command_rejects_non_text_download_output(self, mock_run):
-        mock_run.side_effect = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    @pytest.mark.parametrize("over_limit", [False, True])
+    async def test_run_oci_command_limits_download_bytes(self, monkeypatch, over_limit):
+        # Two UTF-8 bytes per character make a character limit insufficient.
+        size = 1024 * 1024 + int(over_limit)
+        child = (
+            "import sys; "
+            f"sys.stdout.buffer.write(bytes.fromhex('c3a9') * ({size} // 2) + b'x' * ({size} % 2))"
+        )
+        monkeypatch.setattr(server, "_OCI_CLI_BASE_COMMAND", (sys.executable, "-c", child))
+        command = "os object get --bucket-name bucket --name example.txt --file -"
+        real_popen = subprocess.Popen
+        spawned = []
+
+        def record_child(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            process.kill = MagicMock(wraps=process.kill)
+            spawned.append(process)
+            return process
+
+        monkeypatch.setattr(subprocess, "Popen", record_child)
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        if over_limit:
+            assert set(result) == {"error"}
+            assert "1 MiB" in result["error"]
+            spawned[0].kill.assert_called_once()
+        else:
+            assert result == {
+                "command": command,
+                "output": "\u00e9" * (size // 2),
+                "error": "",
+                "returncode": 0,
+            }
+            spawned[0].kill.assert_not_called()
+        assert len(spawned) == 1
+        assert spawned[0].returncode is not None
+        assert spawned[0].stdout.closed and spawned[0].stderr.closed
+
+    @pytest.mark.asyncio
+    async def test_run_oci_command_decodes_utf8_and_drains_stderr(self, monkeypatch):
+        child = (
+            "import os, sys, threading; "
+            "timeout = threading.Timer(15, os._exit, args=(2,)); timeout.start(); "
+            "sys.stderr.buffer.write(b'd' * (128 * 1024)); sys.stderr.buffer.flush(); "
+            "sys.stdout.buffer.write(bytes.fromhex('636166c3a90a')); timeout.cancel()"
+        )
+        monkeypatch.setattr(server, "_OCI_CLI_BASE_COMMAND", (sys.executable, "-c", child))
+        # Simulate an ASCII subprocess default regardless of the test runner's locale.
+        monkeypatch.setattr(subprocess, "_text_encoding", lambda: "ascii")
+        command = "os object get --bucket-name bucket --name example.txt --file -"
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert result["output"] == "caf\u00e9\n"
+        assert result["returncode"] == 0
+        assert result["error"].startswith("d")
+        assert result["error"].endswith("[OCI CLI stderr truncated]")
+        assert len(result["error"]) < 128 * 1024
+
+    @pytest.mark.asyncio
+    async def test_run_oci_command_rejects_invalid_utf8_download(self, mock_download_process):
+        mock_popen, process = mock_download_process
+        process.stdout = BytesIO(b"\xff")
         command = "os object get --bucket-name bucket --name example --file -"
 
         async with Client(mcp) as client:
             result = (await client.call_tool("run_oci_command", {"command": command})).data
 
-        assert result == {"error": "Object Storage download output could not be decoded as text."}
-        mock_run.assert_called_once()
+        assert result == {"error": "Object Storage download output is not valid UTF-8."}
+        mock_popen.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_run_oci_command_preserves_download_cli_failure(self, mock_download_process):
+        _, process = mock_download_process
+        process.stdout = BytesIO(b"")
+        process.stderr = BytesIO(b"Object not found\n")
+        process.wait.return_value = 1
+        command = "os object get --bucket-name bucket --name example --file -"
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert result == {
+            "command": command, "output": "", "error": "Object not found\n", "returncode": 1,
+        }
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -688,7 +780,8 @@ class TestOCITools:
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
     async def test_run_oci_command_rejects_unsupported_object_file_destination(
-        self, mock_run, monkeypatch, tmp_path, command_path, file_option, destination_name
+        self, mock_run, mock_download_process, monkeypatch, tmp_path, command_path, file_option,
+        destination_name
     ):
         monkeypatch.chdir(tmp_path)
         existing = tmp_path / "existing file.txt"
@@ -713,6 +806,7 @@ class TestOCITools:
         assert set(result) == {"error"}
         assert "use --file -" in result["error"]
         mock_run.assert_not_called()
+        mock_download_process[0].assert_not_called()
         assert existing.read_bytes() == b"original contents"
         assert symlink.is_symlink()
         assert not new_file.exists()

@@ -10,11 +10,12 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from logging import Logger
 import shlex
 import sys
 from textwrap import dedent
-from typing import Annotated
+from typing import Annotated, BinaryIO
 
 from click import Group, UsageError
 from fastmcp import FastMCP
@@ -47,6 +48,8 @@ _OCI_COMMAND_ERROR = "OCI command contains a server-managed global option"
 _OCI_CLI_VERSION = "3.96.0"
 _OBJECT_GET_PATH = ("os", "object", "get")
 _OBJECT_SYNC_PATH = ("os", "object", "sync")
+_OBJECT_DOWNLOAD_MAX_BYTES = 1024 * 1024
+_OBJECT_DOWNLOAD_STDERR_MAX_BYTES = 64 * 1024
 _OBJECT_GET_DESTINATION_ERROR = (
     "Object Storage downloads require stdout. Specify the destination once, use --file -, "
     "and supply options directly without --from-json."
@@ -55,6 +58,10 @@ _OBJECT_SYNC_DESTINATION_ERROR = (
     "Object Storage sync supports uploads only. "
     "Use --src-dir and supply options directly without --from-json."
 )
+
+
+class _ObjectDownloadTooLarge(Exception):
+    pass
 
 
 def _resolve_oci_cli() -> str:
@@ -176,8 +183,46 @@ def _validate_object_storage_download(
         raise ValueError(error_message)
     if is_get and (options.get("file") != "-" or option_order.count("file") != 1):
         raise ValueError(error_message)
+    if is_get and options.get("no_multipart") is not True:
+        raise ValueError("Unable to configure a single-stream Object Storage download.")
     if not is_get and "dest_dir" in options:
         raise ValueError(error_message)
+
+
+def _read_object_download_stderr(stream: BinaryIO) -> str:
+    # Drain diagnostics even after the retained prefix is full so the child can keep writing.
+    prefix = stream.read(_OBJECT_DOWNLOAD_STDERR_MAX_BYTES + 1)
+    while stream.read(8192):
+        pass
+    text = prefix[:_OBJECT_DOWNLOAD_STDERR_MAX_BYTES].decode("utf-8", errors="replace")
+    if len(prefix) > _OBJECT_DOWNLOAD_STDERR_MAX_BYTES:
+        text += "\n[OCI CLI stderr truncated]"
+    return text
+
+
+def _run_object_download(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    with subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+    ) as process:
+        assert process.stdout is not None and process.stderr is not None
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+                diagnostics = executor.submit(_read_object_download_stderr, process.stderr)
+                stdout = process.stdout.read(_OBJECT_DOWNLOAD_MAX_BYTES + 1)
+                if len(stdout) > _OBJECT_DOWNLOAD_MAX_BYTES:
+                    raise _ObjectDownloadTooLarge
+                returncode = process.wait()
+                stderr = diagnostics.result()
+            except BaseException:
+                # Stop the writer before joining the stderr reader. Popen reaps the child.
+                process.kill()
+                raise
+    return subprocess.CompletedProcess(argv, returncode, stdout.decode("utf-8"), stderr)
 
 
 def _get_optional_oci_auth_args(
@@ -342,9 +387,9 @@ def run_oci_command(
     If you absolutely need to use flags in the command, call the get_oci_command_help
     tool on the command first to understand the flags better.
 
-    For Object Storage downloads, use os object get with --file - to return text
-    through the tool response. Supply its options directly. Bulk downloads and
-    host file destinations are unsupported.
+    For Object Storage downloads, use os object get with --file - to return up to
+    1 MiB of UTF-8 text through the tool response. Supply its options directly.
+    Bulk downloads and host file destinations are unsupported.
     """
 
     env_copy = os.environ.copy()
@@ -371,7 +416,11 @@ def run_oci_command(
         logger.error(error_message)
         return {"error": error_message}
 
-    command_path = tuple(denylist_manager.command_words(command_tokens)[:3])
+    positions = denylist_manager.command_word_positions(command_tokens)[:3]
+    command_path = tuple(command_tokens[position] for position in positions)
+    if command_path == _OBJECT_GET_PATH:
+        # The CLI buffers multipart downloads before writing to stdout.
+        command_tokens.insert(positions[-1] + 1, "--no-multipart")
     try:
         _validate_object_storage_download(command_path, command_tokens)
     except ValueError as error:
@@ -384,24 +433,28 @@ def run_oci_command(
         logger.error("Unable to resolve OCI CLI authentication: %s", error)
         return {"error": str(error)}
 
+    argv = [
+        *_OCI_CLI_BASE_COMMAND,
+        "--config-file",
+        config_file,
+        "--profile",
+        profile,
+        *auth_args,
+        *command_tokens,
+    ]
     try:
-        result = subprocess.run(
-            [
-                *_OCI_CLI_BASE_COMMAND,
-                "--config-file",
-                config_file,
-                "--profile",
-                profile,
-                *auth_args,
-                *command_tokens,
-            ],
-            env=env_copy,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            shell=False,
-        )
+        if command_path == _OBJECT_GET_PATH:
+            result = _run_object_download(argv, env_copy)
+        else:
+            result = subprocess.run(
+                argv,
+                env=env_copy,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=True,
+                shell=False,
+            )
 
         result.check_returncode()
 
@@ -426,10 +479,12 @@ def run_oci_command(
             "error": e.stderr,
             "returncode": e.returncode,
         }
+    except _ObjectDownloadTooLarge:
+        return {"error": "Object Storage download exceeds the 1 MiB limit. Use a smaller byte range."}
     except UnicodeDecodeError:
         if command_path != _OBJECT_GET_PATH:
             raise
-        return {"error": "Object Storage download output could not be decoded as text."}
+        return {"error": "Object Storage download output is not valid UTF-8."}
 
 
 def main():

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Validate Object Storage namespace names before invoking SDK operations so
+  requests use the intended OCI HTTPS endpoint. Operations such as
+  `getNamespace` continue to work without a namespace name.
+
 ## 0.2.0
 
 ### Breaking Changes

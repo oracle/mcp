@@ -404,6 +404,94 @@ test("host cancellation and retry policy work with real OCI SDK clients", async 
   });
 });
 
+test("host RPC rejects invalid Object Storage namespaces before SDK dispatch", async t => {
+  const sdkOperation = t.mock.fn(async () => ({}));
+  class ObjectStorageClient {
+    listBuckets() {
+      return sdkOperation();
+    }
+
+    getObject() {
+      return sdkOperation();
+    }
+  }
+
+  const hostRpc = createOciSdkHostRpc(() => ({
+    sdk: { ConfigFileAuthenticationDetailsProvider: class Provider {}, objectstorage: { ObjectStorageClient } },
+    common: {}
+  }));
+
+  await withTemporaryOciConfig("[DEFAULT]\n", async () => {
+    for (const operation of ["listBuckets", "getObject"]) {
+      for (const namespaceName of ["", "example namespace", "example.namespace", "example\n", null, 42]) {
+        await assert.rejects(hostRpc({
+          binding: "oracle",
+          namespace: "oci",
+          operation: "invoke",
+          payload: {
+            service: "objectstorage",
+            client: { name: "ObjectStorageClient" },
+            operation,
+            request: { namespaceName }
+          }
+        }), /Invalid Object Storage namespaceName/);
+      }
+    }
+  });
+  assert.equal(sdkOperation.mock.callCount(), 0);
+});
+
+test("host RPC preserves OCI HTTPS endpoints for Object Storage with the OC1 template enabled", async t => {
+  const { ObjectStorageClient } = require("oci-objectstorage");
+  const send = t.mock.fn(async ({ uri }: { uri: string }) => {
+    const body = new URL(uri).pathname === "/n" ? "example12345" : [];
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  });
+  // Keep the SDK's operations and endpoint resolution, using only a fake transport.
+  const offlineClient = new Proxy(ObjectStorageClient, {
+    construct(ClientClass, [_params, configuration]) {
+      const client = new ClientClass({ httpClient: { send } }, configuration);
+      client.useRealmSpecificEndpointTemplate = true;
+      client.region = common.Region.US_ASHBURN_1;
+      return client;
+    }
+  });
+  const hostRpc = createOciSdkHostRpc(() => ({
+    sdk: {
+      ConfigFileAuthenticationDetailsProvider: class Provider {},
+      objectstorage: { ObjectStorageClient: offlineClient }
+    },
+    common
+  }));
+
+  const envelope = { binding: "oracle", namespace: "oci", operation: "invoke" } as const;
+  const client = { service: "objectstorage", client: { name: "ObjectStorageClient" } };
+  await withTemporaryOciConfig("[DEFAULT]\n", async () => {
+    for (const namespaceName of ["example12345", "example-legacy_1"]) {
+      const result = await hostRpc({
+        ...envelope,
+        payload: {
+          ...client,
+          operation: "listBuckets",
+          request: { namespaceName, compartmentId: "ocid1.compartment.oc1..example" }
+        }
+      });
+      assert.equal(Array.isArray((result as { items?: unknown }).items), true);
+    }
+    const result = await hostRpc({
+      ...envelope,
+      payload: { ...client, operation: "getNamespace", request: {} }
+    });
+    assert.deepEqual(result, { value: "example12345" });
+  });
+
+  assert.deepEqual(send.mock.calls.map(({ arguments: [{ uri }] }) => new URL(uri).origin), [
+    "https://example12345.objectstorage.us-ashburn-1.oci.customer-oci.com",
+    "https://example-legacy_1.objectstorage.us-ashburn-1.oci.customer-oci.com",
+    "https://objectstorage.us-ashburn-1.oci.customer-oci.com"
+  ]);
+});
+
 test("host RPC rejects unsupported client options", async () => {
   const hostRpc = createOciSdkHostRpc(() => ({ sdk: {}, common: {} }));
 

@@ -747,10 +747,17 @@ class TestOCITools:
         mock_popen.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_run_oci_command_preserves_download_cli_failure(self, mock_download_process):
+    @pytest.mark.parametrize(
+        ("stdout", "output"),
+        [(b"", ""), (b"Partial text \xe2\x82", "Partial text \ufffd")],
+        ids=["empty-stdout", "incomplete-utf8"],
+    )
+    async def test_run_oci_command_preserves_download_cli_failure(
+        self, mock_download_process, stdout, output
+    ):
         _, process = mock_download_process
-        process.stdout = BytesIO(b"")
-        process.stderr = BytesIO(b"Object not found\n")
+        process.stdout = BytesIO(stdout)
+        process.stderr = BytesIO(b"Object download failed\n")
         process.wait.return_value = 1
         command = "os object get --bucket-name bucket --name example --file -"
 
@@ -758,7 +765,10 @@ class TestOCITools:
             result = (await client.call_tool("run_oci_command", {"command": command})).data
 
         assert result == {
-            "command": command, "output": "", "error": "Object not found\n", "returncode": 1,
+            "command": command,
+            "output": output,
+            "error": "Object download failed\n",
+            "returncode": 1,
         }
 
     @pytest.mark.asyncio

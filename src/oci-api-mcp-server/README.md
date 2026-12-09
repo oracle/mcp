@@ -53,9 +53,11 @@ up to 1 MiB (1,048,576 bytes) of UTF-8 text in a single stream. It stops the dow
 and returns an error if the byte limit is exceeded. Use `--range` to request a
 smaller byte range that starts and ends on UTF-8 character boundaries.
 
-The tool rejects invalid UTF-8 and returns valid text in `output` as parsed JSON
-when possible or as text otherwise. Host file destinations and `--from-json` are
-unsupported for `os object get`.
+A successful download requires valid UTF-8. The tool returns the content in
+`output` as parsed JSON when possible or as text otherwise. When the CLI exits
+with an error, the tool returns its exit code and diagnostics. Invalid bytes in
+partial output appear as replacement characters. Host file destinations and
+`--from-json` are unsupported for `os object get`.
 
 The tool rejects `os object bulk-download` and `os object sync --dest-dir` before
 starting the OCI CLI. For upload-only sync, supply `--src-dir` and the other

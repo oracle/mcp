@@ -17,6 +17,8 @@
 
 ### Fixed
 
+- Preserve the OCI CLI exit code and diagnostics when a failed Object Storage
+  download ends partway through a UTF-8 character.
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
 ## 2.3.0

@@ -222,7 +222,9 @@ def _run_object_download(argv: list[str], env: dict[str, str]) -> subprocess.Com
                 # Stop the writer before joining the stderr reader. Popen reaps the child.
                 process.kill()
                 raise
-    return subprocess.CompletedProcess(argv, returncode, stdout.decode("utf-8"), stderr)
+    # A failed transfer can end mid-character. Preserve the CLI diagnostic in that case.
+    output = stdout.decode("utf-8", errors="strict" if returncode == 0 else "replace")
+    return subprocess.CompletedProcess(argv, returncode, output, stderr)
 
 
 def _get_optional_oci_auth_args(

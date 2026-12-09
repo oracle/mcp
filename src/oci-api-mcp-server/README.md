@@ -62,6 +62,8 @@ generative-ai imported-model create-from-objectstorage --from-json '{
 
 Use `--option=value` when a subcommand option value begins with a dash. For example,
 pass `--display-name=-daily` to filter by the display name `-daily`.
+For `compute instance list`, place `--` before the subcommand options to pass the
+display name separately, as in `-- --display-name -daily`.
 
 ## Third-Party APIs
 

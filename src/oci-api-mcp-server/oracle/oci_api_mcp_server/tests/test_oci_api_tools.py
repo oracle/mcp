@@ -583,6 +583,12 @@ class TestOCITools:
             "compute instance list --debug=true",
             "compute instance list -d",
             "compute instance list --display-name -daily",
+            "compute instance list -- --display-name -daily -d",
+            "compute instance list -- --display-name -daily --debug",
+            "compute instance list -- --display-name -daily --region us-phoenix-1",
+            "compute instance list -- --page --display-name -d",
+            "compute instance list -- -- --display-name -daily",
+            "compute instance list --opc-request-id -- --display-name -daily",
             "compute instance list --opc-request-id -demo -d",
             "compute instance list --opc-request-id=-demo -d",
             "-dd compute instance list",
@@ -610,6 +616,18 @@ class TestOCITools:
             ["--opc-request-id", "-demo"],
             ["--opc-request-id=-demo"],
             ["--display-name=-daily"],
+            ["--", "--display-name", "-daily"],
+            [
+                "--output",
+                "json",
+                "--",
+                "--compartment-id",
+                "ocid1.compartment.oc1..example",
+                "--all",
+                "--sort-by=DISPLAYNAME",
+                "--display-name",
+                "-daily",
+            ],
         ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -971,6 +989,19 @@ class TestOCITools:
 
         assert Denylist._global_flags_without_values == cli_flags
         assert Denylist._global_options_with_values == cli_options_with_values
+
+    def test_instance_list_option_grammar_matches_pinned_cli(self):
+        dynamic_loader.load_service("compute")
+        compute = oci_cli.commands["compute"]
+        instance_list = compute.commands["instance"].commands["list"]
+        flags = {option for param in instance_list.params if param.is_flag for option in param.opts}
+        value_options = [param for param in instance_list.params if not param.is_flag]
+
+        assert server._INSTANCE_LIST_FLAGS == flags
+        assert server._INSTANCE_LIST_OPTIONS_WITH_VALUES == {
+            option for param in value_options for option in param.opts
+        }
+        assert all(param.nargs == 1 for param in value_options)
 
     def test_denylist_does_not_scan_option_values_as_command_words(self):
         denylist = Denylist(MagicMock())

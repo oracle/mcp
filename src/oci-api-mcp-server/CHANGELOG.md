@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Accept dash-prefixed display name values after the global option separator in `compute instance list`.
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
 ## 2.3.0

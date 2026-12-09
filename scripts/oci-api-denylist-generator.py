@@ -29,7 +29,14 @@ DENIED_ACTIONS = frozenset(
 EXCLUDED_ACTION_PREFIXES = ("cancel-", "create-", "get-", "list-")
 # CLI 3.96 makes `fn function update` a group of implementation-specific leaves.
 # Keep its existing deny boundary even when the leaf no longer names the action.
-ALWAYS_DENIED_COMMANDS = frozenset({"raw-request", "fn function update"})
+ALWAYS_DENIED_COMMANDS = frozenset(
+    {
+        "fn function update",
+        "os object bulk-upload",
+        "raw-request",
+        "session export",
+    }
+)
 OUTPUT_DIR = Path(__file__).resolve().parent
 
 

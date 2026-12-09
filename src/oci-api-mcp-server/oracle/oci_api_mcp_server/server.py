@@ -99,6 +99,8 @@ def _parse_oci_command(command: str) -> list[str]:
 
     if not command_tokens:
         raise ValueError("OCI command must not be empty")
+    if "\x00" in command:
+        raise ValueError("OCI command must not contain a NUL character")
 
     for token in command_tokens:
         option = token.split("=", 1)[0]

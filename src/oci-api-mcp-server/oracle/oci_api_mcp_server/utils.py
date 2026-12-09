@@ -4,11 +4,68 @@ Licensed under the Universal Permissive License v1.0 as shown at
 https://oss.oracle.com/licenses/upl.
 """
 
+import ctypes
+import errno
 import logging
 import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import stat
+import sys
+
+
+# macOS sys/acl.h uses extended ACLs independently of the POSIX mode bits.
+_ACL_TYPE_EXTENDED = 0x100
+_ACL_FIRST_ENTRY = 0
+_ACL_NEXT_ENTRY = -1
+_ACL_EXTENDED_DENY = 2
+_ON_MACOS = sys.platform == "darwin"
+
+
+def _check_macos_acl(fd: int, path: str | Path) -> None:
+    if not _ON_MACOS:
+        return
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    pointer = ctypes.c_void_p
+    libc.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_uint)
+    libc.acl_get_fd_np.restype = pointer
+    libc.acl_get_entry.argtypes = (pointer, ctypes.c_int, ctypes.POINTER(pointer))
+    libc.acl_get_tag_type.argtypes = (pointer, ctypes.POINTER(ctypes.c_uint))
+    libc.acl_free.argtypes = (pointer,)
+
+    acl = libc.acl_get_fd_np(fd, _ACL_TYPE_EXTENDED)
+    if acl is None:
+        error = ctypes.get_errno()
+        if error == errno.ENOENT:  # No ACL is attached to the file.
+            return
+        raise OSError(error, "Unable to inspect audit path ACL", path)
+
+    try:
+        entry = pointer()
+        tag = ctypes.c_uint()
+        entry_id = _ACL_FIRST_ENTRY
+        while libc.acl_get_entry(acl, entry_id, ctypes.byref(entry)) == 0:
+            if libc.acl_get_tag_type(entry, ctypes.byref(tag)) != 0:
+                raise OSError(ctypes.get_errno(), "Unable to read audit path ACL entry", path)
+            if tag.value != _ACL_EXTENDED_DENY:
+                raise PermissionError(f"Audit path must not have an ACL that grants access: {path}")
+            entry_id = _ACL_NEXT_ENTRY
+        # macOS reports EINVAL when no entries remain in a valid ACL.
+        if ctypes.get_errno() != errno.EINVAL:
+            raise OSError(ctypes.get_errno(), "Unable to enumerate audit path ACL", path)
+    finally:
+        libc.acl_free(acl)
+
+
+def _check_directory_acl(path: Path) -> None:
+    if not _ON_MACOS:
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _check_macos_acl(fd, path)
+    finally:
+        os.close(fd)
 
 
 def _open_audit_file(path: str | Path, flags: int) -> int:
@@ -22,6 +79,7 @@ def _open_audit_file(path: str | Path, flags: int) -> int:
             or metadata.st_nlink != 1
         ):
             raise PermissionError(f"Audit log must be an owner-controlled regular file: {path}")
+        _check_macos_acl(fd, path)
         os.fchmod(fd, 0o600)
         return fd
     except BaseException:
@@ -42,10 +100,11 @@ class _AuditFileHandler(RotatingFileHandler):
 
 
 def initAuditLogger(logger):
-    home = Path.home()
+    home = Path.home().resolve()
     home_metadata = home.stat()
     if home_metadata.st_uid != os.geteuid() or home_metadata.st_mode & 0o022:
         raise PermissionError(f"Audit log requires an owner-controlled home directory: {home}")
+    _check_directory_acl(home)
 
     log_dir = home / ".oci-api-mcp-server"
     log_dir.mkdir(mode=0o700, exist_ok=True)
@@ -56,6 +115,7 @@ def initAuditLogger(logger):
         or stat.S_IMODE(metadata.st_mode) != 0o700
     ):
         raise PermissionError(f"Audit log directory must be owned by the server user with mode 0700: {log_dir}")
+    _check_directory_acl(log_dir)
 
     # Restrict an existing backup before the handler starts accepting records.
     try:

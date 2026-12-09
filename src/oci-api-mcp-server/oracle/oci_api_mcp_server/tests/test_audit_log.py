@@ -4,16 +4,21 @@ Licensed under the Universal Permissive License v1.0 as shown at
 https://oss.oracle.com/licenses/upl.
 """
 
+import ctypes
+import errno
 import io
 import logging
 import os
 import stat
 import subprocess
+import sys
+from unittest.mock import Mock
 
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 import oracle.oci_api_mcp_server.server as server
+import oracle.oci_api_mcp_server.utils as audit_utils
 from oracle.oci_api_mcp_server.utils import initAuditLogger
 
 SECRET_MARKER = "synthetic-audit-secret"
@@ -35,6 +40,7 @@ def audit_records(monkeypatch):
         ("compute instance list '{secret}\nforged audit record'", "success", True),
         ("compute instance terminate --instance-id={secret}", "denied", False),
         ("compute instance list --query '{secret}", "invalid_command", False),
+        ("compute instance list --help '{secret}\x00'", "invalid_command", False),
         ("--{secret} compute instance list", "denied", False),
     ],
 )
@@ -173,6 +179,97 @@ def test_audit_log_requires_private_destination(audit_destination, audit_logger,
         initAuditLogger(audit_logger)
 
     assert not audit_destination.exists()
+
+
+@pytest.mark.parametrize("failed_call", ["acl_get_fd_np", "acl_get_entry", "acl_get_tag_type"])
+def test_audit_log_fails_closed_when_macos_acl_cannot_be_read(
+    audit_destination, audit_logger, monkeypatch, failed_call
+):
+    def fail(*args):
+        ctypes.set_errno(errno.EIO)
+        return None if failed_call == "acl_get_fd_np" else -1
+
+    libc = Mock()
+    libc.acl_get_fd_np.return_value = 1
+    libc.acl_get_entry.return_value = 0
+    getattr(libc, failed_call).side_effect = fail
+    monkeypatch.setattr(audit_utils, "_ON_MACOS", True)
+    monkeypatch.setattr(audit_utils.ctypes, "CDLL", lambda *args, **kwargs: libc)
+
+    with pytest.raises(OSError, match="audit path ACL") as error:
+        initAuditLogger(audit_logger)
+
+    assert error.value.errno == errno.EIO
+    assert not audit_destination.exists()
+    assert not audit_logger.handlers
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+@pytest.mark.parametrize("entry", ["home", "directory", "active", "backup"])
+def test_audit_log_rejects_inherited_macos_acl(tmp_path, monkeypatch, audit_logger, entry):
+    home = tmp_path / "home"
+    log_dir = home / ".oci-api-mcp-server"
+    destinations = {
+        "home": home,
+        "directory": log_dir,
+        "active": log_dir / "audit.log",
+        "backup": log_dir / "audit.log.1",
+    }
+    target = destinations[entry]
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    subprocess.run(
+        [
+            "/bin/chmod",
+            "+a",
+            "everyone allow read,execute,file_inherit,directory_inherit",
+            str(target.parent),
+        ],
+        check=True,
+    )
+    try:
+        if entry in ("home", "directory"):
+            target.mkdir(mode=0o700)
+        else:
+            target.touch(mode=0o600)
+    finally:
+        subprocess.run(["/bin/chmod", "-N", str(target.parent)], check=True)
+
+    with pytest.raises(PermissionError, match="ACL"):
+        initAuditLogger(audit_logger)
+
+    assert not audit_logger.handlers
+    if entry in ("active", "backup"):
+        assert target.read_bytes() == b""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_audit_log_accepts_deny_only_macos_acl(audit_destination, audit_logger, tmp_path):
+    subprocess.run(["/bin/chmod", "+a", "everyone deny delete", str(tmp_path)], check=True)
+    try:
+        initAuditLogger(audit_logger)
+        audit_logger.info("owner audit event")
+        assert "owner audit event" in audit_destination.read_text()
+    finally:
+        subprocess.run(["/bin/chmod", "-N", str(tmp_path)], check=True)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+def test_audit_log_rejects_inherited_macos_acl_on_reopen(audit_destination, audit_logger):
+    initAuditLogger(audit_logger)
+    audit_logger.info("first audit event")
+
+    log_dir = audit_destination.parent
+    subprocess.run(
+        ["/bin/chmod", "+a", "everyone allow read,file_inherit", str(log_dir)], check=True
+    )
+    try:
+        with pytest.raises(PermissionError, match="ACL"):
+            audit_logger.handlers[0].doRollover()
+    finally:
+        subprocess.run(["/bin/chmod", "-N", str(log_dir)], check=True)
+
+    assert "first audit event" in audit_destination.with_suffix(".log.1").read_text()
 
 
 def test_audit_log_rejects_hard_links(audit_destination, audit_logger, tmp_path):

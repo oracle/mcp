@@ -49,7 +49,9 @@ CLI output. The log rotates at 5 MiB and keeps one backup, `audit.log.1`.
 The log directory is private to the account running the server (mode `0700`).
 At startup, the server restricts existing regular log files owned by that account
 to mode `0600`. Newly created and rotated logs also use mode `0600`. The account
-must have an owner-controlled, writable home directory.
+must have an owner-controlled, writable home directory. On macOS, the server
+rejects access-granting ACL entries on the home directory, audit directory, and
+log files, including inherited entries. Deny-only entries are allowed.
 
 Older releases used `/tmp/audit.log`. Review and secure or remove any previous
 log and its backup according to your retention policy.

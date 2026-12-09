@@ -217,9 +217,18 @@ class TestOCITools:
             assert "Error: Some error" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("region_override", [None, "us-phoenix-1"])
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
-    async def test_run_oci_command_success(self, mock_run):
+    async def test_run_oci_command_success(self, mock_run, monkeypatch, tmp_path, region_override):
         command = "compute instance list"
+        config_file = tmp_path / "oci_config"
+        config_file.write_text("[TEST]\nregion=us-ashburn-1\n")
+        monkeypatch.setenv("OCI_CONFIG_FILE", str(config_file))
+        monkeypatch.setenv("OCI_CONFIG_PROFILE", "TEST")
+        if region_override is None:
+            monkeypatch.delenv("OCI_CLI_REGION", raising=False)
+        else:
+            monkeypatch.setenv("OCI_CLI_REGION", region_override)
 
         mock_result = MagicMock()
         mock_result.stdout = '{"key": "value"}'
@@ -236,6 +245,23 @@ class TestOCITools:
                 "error": mock_result.stderr,
                 "returncode": mock_result.returncode,
             }
+
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0] == [
+            OCI_CLI,
+            "--cli-rc-file",
+            os.devnull,
+            "--config-file",
+            str(config_file),
+            "--profile",
+            "TEST",
+            "--auth",
+            "api_key",
+            "compute",
+            "instance",
+            "list",
+        ]
+        assert mock_run.call_args.kwargs["env"].get("OCI_CLI_REGION") == region_override
 
     @pytest.mark.asyncio
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -549,6 +575,14 @@ class TestOCITools:
             "compute instance list --auth-purpose service-principal",
             "compute instance list --profile OTHER",
             "compute instance list --config-file=/tmp/config",
+            "--region us-phoenix-1 compute instance list",
+            "compute instance list --region=us-phoenix-1",
+            "--debug compute instance list",
+            "compute instance list --debug=true",
+            "compute instance list -d",
+            "-dd compute instance list",
+            "compute -hd instance list",
+            "compute instance -dh list",
             "--cli-rc-file /tmp/other-rc compute instance list",
             "--defaults-file=/tmp/other-rc compute instance list",
             "compute instance list --endpoint https://example.invalid",
@@ -596,12 +630,12 @@ class TestOCITools:
         "command",
         [
             "raw-request --http-method GET --target-uri https://169.254.169.254",
-            "--debug raw-request --http-method=GET --target-uri=https://example.com",
+            "--raw-output raw-request --http-method=GET --target-uri=https://example.com",
             "--connection-timeout 5 raw-request --http-method GET --target-uri https://example.com",
             "--realm-specific-endpoint raw-request --http-method GET --target-uri https://example.com",
             "--opc-request-id request123 raw-request --http-method GET --target-uri https://example.com",
             "--enable-propagation True raw-request --http-method GET --target-uri https://example.com",
-            "-d raw-request --http-method GET --target-uri https://example.com",
+            "-h raw-request --http-method GET --target-uri https://example.com",
         ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -656,9 +690,9 @@ class TestOCITools:
     @pytest.mark.parametrize(
         "command",
         [
-            "-dd compute instance terminate --instance-id ocid1.instance.oc1..example",
-            "compute -dd instance terminate --instance-id ocid1.instance.oc1..example",
-            "compute instance -dd terminate --instance-id ocid1.instance.oc1..example",
+            "-hh compute instance terminate --instance-id ocid1.instance.oc1..example",
+            "compute -hh instance terminate --instance-id ocid1.instance.oc1..example",
+            "compute instance -hh terminate --instance-id ocid1.instance.oc1..example",
         ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")

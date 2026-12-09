@@ -36,6 +36,10 @@ authentication from the selected profile's direct configuration. The server reje
 
 The server owns OCI CLI authentication and connection configuration. Commands cannot supply
 global overrides such as `--auth`, `--profile`, `--config-file`, `--endpoint`, or `--proxy`.
+Set the region in the configured OCI profile or through `OCI_CLI_REGION` in the server
+environment. `run_oci_command` rejects caller-supplied `--region`, `--debug`, and `-d`,
+including `-d` in grouped short flags.
+
 The server also uses an empty OCI CLI RC file, so command and parameter aliases, canned queries,
 defaults, and settings from a user CLI RC file are not applied.
 Use least-privilege IAM and protect secrets.

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- Reject caller-supplied region and debug options in `run_oci_command`. Set the region through the configured OCI profile or the server's `OCI_CLI_REGION` environment variable.
+
 ### Fixed
 
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.

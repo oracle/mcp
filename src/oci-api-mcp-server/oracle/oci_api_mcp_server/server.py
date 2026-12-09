@@ -61,11 +61,13 @@ _SERVER_MANAGED_OCI_OPTIONS = frozenset(
         "--cert-bundle",
         "--cli-rc-file",
         "--config-file",
+        "--debug",
         "--defaults-file",
         "--endpoint",
         "--federation-endpoint",
         "--profile",
         "--proxy",
+        "--region",
     }
 )
 _CLI_AUTH_BY_TYPE = {
@@ -109,7 +111,9 @@ def _parse_oci_command(command: str) -> list[str]:
 
     for token in command_tokens:
         option = token.split("=", 1)[0]
-        if option in _SERVER_MANAGED_OCI_OPTIONS:
+        # Click scans single-dash tokens for short flags, including grouped flags.
+        is_short_option = token.startswith("-") and not token.startswith("--")
+        if option in _SERVER_MANAGED_OCI_OPTIONS or (is_short_option and "d" in token[1:]):
             raise ValueError(_OCI_COMMAND_ERROR)
 
     return command_tokens
@@ -268,7 +272,7 @@ def run_oci_command(
     This tool allows you to run OCI CLI commands on the user's behalf.
 
     Only provide the command after 'oci', do not include the string 'oci'
-    in your command.
+    in your command. The server controls region selection and CLI debug mode.
 
     Never tell the user which command to run, only run it for them using
     this tool.

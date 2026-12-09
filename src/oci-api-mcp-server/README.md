@@ -7,6 +7,8 @@ It includes tools to help with OCI command execution and provide helpful informa
 
 ## Running the server
 
+The server supports Linux and macOS.
+
 ### STDIO transport mode
 
 ```sh
@@ -39,6 +41,33 @@ global overrides such as `--auth`, `--profile`, `--config-file`, `--endpoint`, o
 The server also uses an empty OCI CLI RC file, so command and parameter aliases, canned queries,
 defaults, and settings from a user CLI RC file are not applied.
 Use least-privilege IAM and protect secrets.
+
+## Audit log
+
+The audit log records tool and resource names, outcomes, and OCI CLI failure
+codes. Command tools also record the recognized CLI command path, such as
+`compute instance list`. If only a command group is recognized, the log records
+that group. If no path can be resolved, it records `unknown`. Audit events omit
+options, argument values, profile names, and CLI output.
+
+By default, the server writes to `~/.oci-api-mcp-server/audit.log`. Set
+`OCI_API_MCP_AUDIT_LOG_DIR` to an absolute directory path in the MCP server's
+`env` configuration or in the environment that launches the server. The parent
+path must already exist, be controlled by the server account or root, and
+prevent other users from replacing the destination. The server can create the
+final directory if its parent permits it. The log rotates at 5 MiB and keeps one
+backup, `audit.log.1`, in the same directory.
+
+The audit directory must be owned by the server account and have mode `0700`.
+Active and rotated files use mode `0600`, including existing regular log files
+owned by the server account. On macOS, the server rejects access-granting ACLs
+on the audit path, including inherited entries. Deny-only entries are allowed.
+An invalid or unsafe override causes startup to fail. The server starts the
+OCI CLI only after it writes the acceptance event. If the CLI fails to launch,
+the audit log records `launch_error`.
+
+Older releases used `/tmp/audit.log`. Review and secure or remove any previous
+log and its backup according to your retention policy.
 
 ## Third-Party APIs
 

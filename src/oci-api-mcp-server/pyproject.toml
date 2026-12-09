@@ -16,7 +16,8 @@ dependencies = [
 ]
 
 classifiers = [
-    "Operating System :: OS Independent",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3.13",
 ]

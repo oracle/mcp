@@ -11,6 +11,8 @@
   macOS, reject ACL entries that grant access to the audit destination.
 - Reject commands containing a NUL character before invoking the OCI CLI and
   record them as invalid in the audit log.
+- Block `os object bulk-upload` and `session export` in the OCI API MCP
+  command denylist.
 
 ### Fixed
 

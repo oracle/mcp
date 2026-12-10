@@ -21,20 +21,31 @@ type VersionProcess = childProcess.ChildProcess & { stdout: PassThrough };
 function mockPodman(
   t: TestContext,
   version: (child: VersionProcess) => void,
-  onKill?: (child: childProcess.ChildProcess) => boolean
+  options: { started?: boolean; onKill?: (child: VersionProcess) => boolean } = {}
 ) {
   const commands: string[][] = [];
   const signals: Array<NodeJS.Signals | number | undefined> = [];
-  t.mock.method(childProcess, "spawn", (_command: string, args: string[], options: childProcess.SpawnOptions) => {
-    const child = new childProcess.ChildProcess();
-    t.mock.method(child, "kill", (signal?: NodeJS.Signals | number) => {
-      signals.push(signal);
-      return onKill?.(child) ?? false;
+  const pid = 12345;
+  let probe: VersionProcess | undefined;
+  const signalChild = (signal?: NodeJS.Signals | number) => {
+    signals.push(signal);
+    return probe ? options.onKill?.(probe) ?? false : false;
+  };
+  if (options.started && process.platform !== "win32") {
+    t.mock.method(process, "kill", (target: number, signal?: NodeJS.Signals | number) => {
+      assert.equal(target, -pid);
+      return signalChild(signal);
     });
+  }
+  t.mock.method(childProcess, "spawn", (_command: string, args: string[], spawnOptions: childProcess.SpawnOptions) => {
+    const child = new childProcess.ChildProcess();
+    t.mock.method(child, "kill", signalChild);
     commands.push(args);
     if (args[0] === "--version") {
-      assert.deepEqual(options.stdio, ["ignore", "pipe", "ignore"]);
-      version(Object.assign(child, { stdout: new PassThrough() }));
+      assert.deepEqual(spawnOptions.stdio, ["ignore", "pipe", "ignore"]);
+      if (options.started) Object.defineProperty(child, "pid", { value: pid });
+      probe = Object.assign(child, { stdout: new PassThrough() });
+      version(probe);
     } else {
       // Fail creation deliberately so these tests never start a runner.
       queueMicrotask(() => child.emit("close", args[1] === "create" ? 1 : 0));
@@ -96,7 +107,7 @@ for (const [label, output, code] of [
 ] as const) {
   test("Podman rejects version command with " + label, async t => {
     const { commands, run, signals } = mockPodman(t, child =>
-      queueMicrotask(() => finishVersion(child, output, code)));
+      queueMicrotask(() => finishVersion(child, output, code)), { started: label === "oversize output" });
     const result = await run();
     assert.equal(result.error?.message, "isolation provider failed");
     assert.equal(result.stderr, "");
@@ -112,8 +123,34 @@ test("Podman preserves a generic error when the version CLI cannot spawn", async
   }));
   assert.equal((await run()).error?.message, "isolation provider failed");
   assert.deepEqual(commands, [["--version"]]);
-  assert.deepEqual(signals, ["SIGKILL"]);
+  assert.deepEqual(signals, []);
 });
+
+for (const timing of ["immediate", "microtask"] as const) {
+  test("Podman cancels a version probe without signalling an unstarted process: " + timing, async t => {
+    let child: VersionProcess | undefined;
+    const { commands, run, signals } = mockPodman(t, probe => { child = probe; });
+    const controller = new AbortController();
+    let returned = false;
+    const result = run({ signal: controller.signal }).then(value => {
+      returned = true;
+      return value;
+    });
+    assert.ok(child);
+    assert.equal(child.pid, undefined);
+    if (timing === "microtask") await Promise.resolve();
+    controller.abort();
+    await setImmediate();
+    const returnedBeforeClose = returned;
+
+    child.emit("error", new Error("fixture process did not start"));
+    child.emit("close", -1);
+    assert.equal((await result).error?.message, "sandbox execution cancelled");
+    assert.equal(returnedBeforeClose, false);
+    assert.deepEqual(commands, [["--version"]]);
+    assert.deepEqual(signals, []);
+  });
+}
 
 test("Podman rejects a version returned after the monotonic probe deadline", async t => {
   let now = 0;
@@ -173,13 +210,16 @@ for (const mode of ["deadline", "probe timeout", "cancellation", "failed signal"
     t.mock.method(performance, "now", () => Date.now());
     const controller = new AbortController();
     let closed = false;
-    const { commands, run, signals } = mockPodman(t, () => {}, child => {
-      if (mode === "failed signal" || mode === "never closes") {
-        child.emit("error", new Error("private signal error"));
-        if (mode === "never closes") return false;
+    const { commands, run, signals } = mockPodman(t, () => {}, {
+      started: true,
+      onKill(child) {
+        if (mode === "failed signal" || mode === "never closes") {
+          child.emit("error", new Error("private signal error"));
+          if (mode === "never closes") return false;
+        }
+        setTimeout(() => { closed = true; child.emit("close", null, "SIGKILL"); }, 50);
+        return mode !== "failed signal";
       }
-      setTimeout(() => { closed = true; child.emit("close", null, "SIGKILL"); }, 50);
-      return mode !== "failed signal";
     });
     let completed = false;
     const result = run({ signal: controller.signal, timeoutSeconds: mode === "deadline" ? 1 : 30 })

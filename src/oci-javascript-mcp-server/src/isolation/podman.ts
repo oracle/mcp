@@ -246,6 +246,8 @@ async function checkPodmanVersion(command: string, signal: AbortSignal): Promise
         child.unref();
         finish(error);
       }, PODMAN_CLOSE_GRACE_MS);
+      // A failed spawn can leave a handle with no process until error and close arrive.
+      if (!child.pid) return;
       try {
         killChildTree(child);
       } catch {

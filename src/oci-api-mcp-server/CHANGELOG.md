@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.0
+
 ### Breaking Changes
 
 - Object Storage downloads through `run_oci_command` require `os object get --file -`

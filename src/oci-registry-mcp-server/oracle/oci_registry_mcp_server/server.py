@@ -10,8 +10,10 @@ from typing import Optional
 
 import oci
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.oci import OCIProvider
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.tools import tool
 from fastmcp.utilities.auth import parse_scopes
 from oracle.oci_registry_mcp_server.models import (
     ContainerRepository,
@@ -24,6 +26,28 @@ from pydantic import Field
 from . import __project__, __version__
 
 logger = Logger(__name__, level="INFO")
+
+_RESTRICTED_WRITES_ENABLED = os.getenv("ORACLE_MCP_ENABLE_RESTRICTED_WRITES") == "true"
+
+_READ_TOOL_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": True,
+}
+
+_ADDITIVE_WRITE_ANNOTATIONS = {
+    **_READ_TOOL_ANNOTATIONS,
+    "readOnlyHint": False,
+    "idempotentHint": False,
+}
+
+_DESTRUCTIVE_WRITE_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 
 mcp = FastMCP(name=__project__)
 
@@ -91,7 +115,10 @@ def get_ocir_client():
     return oci.artifacts.ArtifactsClient(config, **_get_oci_client_kwargs(signer))
 
 
-@mcp.tool(description="List container repositories in the given compartment")
+@mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
+    description="List container repositories in the given compartment",
+)
 def list_container_repositories(
     compartment_id: str = Field(..., description="The OCID of the compartment"),
     limit: Optional[int] = Field(
@@ -135,7 +162,7 @@ def list_container_repositories(
         raise e
 
 
-@mcp.tool
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS)
 def get_container_repository(
     repository_id: str = Field(..., description="The OCID of the container repository"),
 ) -> ContainerRepository:
@@ -152,7 +179,7 @@ def get_container_repository(
         raise e
 
 
-@mcp.tool
+@mcp.tool(annotations=_ADDITIVE_WRITE_ANNOTATIONS)
 def create_container_repository(
     compartment_id: str = Field(
         ...,
@@ -188,10 +215,13 @@ def create_container_repository(
         raise e
 
 
-@mcp.tool
+@tool(annotations=_DESTRUCTIVE_WRITE_ANNOTATIONS)
 def delete_container_repository(
     repository_id: str = Field(..., description="The OCID of the container repository"),
 ) -> Response:
+    if not _RESTRICTED_WRITES_ENABLED:
+        raise ToolError("Restricted writes require ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true.")
+
     try:
         client = get_ocir_client()
 
@@ -202,6 +232,10 @@ def delete_container_repository(
     except Exception as e:
         logger.error(f"Error in delete_container_repository tool: {str(e)}")
         raise e
+
+
+if _RESTRICTED_WRITES_ENABLED:
+    mcp.add_tool(delete_container_repository)
 
 
 def main():

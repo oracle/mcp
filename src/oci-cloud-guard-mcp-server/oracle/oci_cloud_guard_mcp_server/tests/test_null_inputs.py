@@ -12,12 +12,10 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from jsonschema import Draft202012Validator
 
-from oracle.oci_cloud_guard_mcp_server import server
-
 
 @pytest.mark.asyncio
-async def test_null_defaults_are_accepted_by_advertised_schemas():
-    async with Client(server.mcp) as client:
+async def test_null_defaults_are_accepted_by_advertised_schemas(write_enabled_server):
+    async with Client(write_enabled_server.mcp) as client:
         for tool in await client.list_tools():
             validator = Draft202012Validator(tool.input_schema)
             for name, schema in tool.input_schema["properties"].items():
@@ -27,14 +25,14 @@ async def test_null_defaults_are_accepted_by_advertised_schemas():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("comment_args", [{}, {"comment": None}, {"comment": "Investigated"}])
-async def test_update_problem_accepts_optional_comment(monkeypatch, comment_args):
+async def test_update_problem_accepts_optional_comment(monkeypatch, comment_args, write_enabled_server):
     sdk = MagicMock()
     sdk.update_problem_status.return_value.data = oci.cloud_guard.models.Problem(
         id="sample", lifecycle_detail="OPEN", comment=comment_args.get("comment")
     )
-    monkeypatch.setattr(server, "get_cloud_guard_client", lambda: sdk)
+    monkeypatch.setattr(write_enabled_server, "get_cloud_guard_client", lambda: sdk)
 
-    async with Client(server.mcp) as client:
+    async with Client(write_enabled_server.mcp) as client:
         result = await client.call_tool("update_problem_status", {"problem_id": "sample", **comment_args})
         assert result.structured_content["id"] == "sample"
         assert result.structured_content["comment"] == comment_args.get("comment")
@@ -43,11 +41,11 @@ async def test_update_problem_accepts_optional_comment(monkeypatch, comment_args
 
 
 @pytest.mark.asyncio
-async def test_update_problem_rejects_invalid_comment(monkeypatch):
+async def test_update_problem_rejects_invalid_comment(monkeypatch, write_enabled_server):
     get_client = MagicMock()
-    monkeypatch.setattr(server, "get_cloud_guard_client", get_client)
+    monkeypatch.setattr(write_enabled_server, "get_cloud_guard_client", get_client)
 
-    async with Client(server.mcp) as client:
+    async with Client(write_enabled_server.mcp) as client:
         with pytest.raises(ToolError, match="valid string"):
             await client.call_tool("update_problem_status", {"problem_id": "sample", "comment": 7})
 

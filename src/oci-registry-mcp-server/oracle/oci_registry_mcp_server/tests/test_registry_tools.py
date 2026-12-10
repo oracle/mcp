@@ -225,16 +225,15 @@ class TestRegistryTools:
             assert result["display_name"] == "repo1"
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_registry_mcp_server.server.get_ocir_client")
-    async def test_delete_container_repository(self, mock_get_client):
+    async def test_delete_container_repository(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
         mock_delete_response = create_autospec(oci.response.Response)
         mock_delete_response.status = 204
         mock_client.delete_container_repository.return_value = mock_delete_response
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             result = (
                 await client.call_tool(
                     "delete_container_repository",
@@ -245,6 +244,8 @@ class TestRegistryTools:
             ).structured_content
 
             assert result["status"] == 204
+
+        mock_client.delete_container_repository.assert_called_once_with("repo1_id")
 
     @pytest.mark.asyncio
     @patch("oracle.oci_registry_mcp_server.server.get_ocir_client")
@@ -299,13 +300,12 @@ class TestRegistryTools:
             assert any(getattr(b, "text", "").find("fail") != -1 for b in res.content)
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_registry_mcp_server.server.get_ocir_client")
-    async def test_delete_container_repository_raises(self, mock_get_client):
+    async def test_delete_container_repository_raises(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
         mock_client.delete_container_repository.side_effect = RuntimeError("nope")
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             res = await client.call_tool(
                 "delete_container_repository",
                 {"repository_id": "ocid1.repo"},

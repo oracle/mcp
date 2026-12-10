@@ -10,8 +10,10 @@ from typing import Optional
 
 import oci
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.oci import OCIProvider
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.tools import tool
 from fastmcp.utilities.auth import parse_scopes
 from oci.compute_instance_agent.models import (
     CreateInstanceAgentCommandDetails,
@@ -32,6 +34,22 @@ from pydantic import Field
 from . import __project__, __version__
 
 logger = Logger(__name__, level="INFO")
+
+_RESTRICTED_WRITES_ENABLED = os.getenv("ORACLE_MCP_ENABLE_RESTRICTED_WRITES") == "true"
+
+_READ_TOOL_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": True,
+}
+
+_DESTRUCTIVE_WRITE_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 
 mcp = FastMCP(name=__project__)
 
@@ -104,7 +122,8 @@ def get_compute_instance_agent_client():
     )
 
 
-@mcp.tool(
+@tool(
+    annotations=_DESTRUCTIVE_WRITE_ANNOTATIONS,
     description="Runs a script on a compute instance",
 )
 def run_instance_agent_command(
@@ -120,6 +139,9 @@ def run_instance_agent_command(
     script: str = Field(..., description="The plain text command to run"),
     execution_time_out_in_seconds: Optional[int] = Field(30, description="The command's timeout in seconds"),
 ) -> InstanceAgentCommandExecution:
+    if not _RESTRICTED_WRITES_ENABLED:
+        raise ToolError("Restricted writes require ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true.")
+
     try:
         client = get_compute_instance_agent_client()
         command_details = CreateInstanceAgentCommandDetails(
@@ -169,7 +191,11 @@ def run_instance_agent_command(
         raise e
 
 
-@mcp.tool(description="Lists an instance's agent command executions")
+if _RESTRICTED_WRITES_ENABLED:
+    mcp.add_tool(run_instance_agent_command)
+
+
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Lists an instance's agent command executions")
 def list_instance_agent_command_executions(
     compartment_id: str = Field(..., description="The OCID of the compartment to list commands from"),
     instance_id: str = Field(..., description="The OCID of the instance to list commands from"),

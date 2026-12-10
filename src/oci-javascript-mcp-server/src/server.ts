@@ -34,7 +34,7 @@ let activeToolCalls = 0;
 
 const server = new McpServer({
   name: "oci-javascript-mcp-server",
-  version: "0.2.0"
+  version: "0.3.0"
 }, {
   instructions: SERVER_INSTRUCTIONS
 });

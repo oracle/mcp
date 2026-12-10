@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0
+
 ### Breaking Changes
 
 - Require Podman 6.1.0 or newer for `run_javascript`. Older releases are

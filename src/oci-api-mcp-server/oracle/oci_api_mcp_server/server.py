@@ -249,19 +249,22 @@ def _parse_object_storage_options(
     return options, [option.name for option in option_order]
 
 
-def _validate_object_storage_transfer(
+def _validate_object_storage_command(
     command_path: tuple[str, ...], command_tokens: list[str]
 ) -> None:
+    """Enforce MCP policy for Object Storage downloads and sync."""
     if command_path == ("os", "object", "bulk-download"):
         raise ValueError(
             "Object Storage bulk-download is not supported. "
             "Use os object get with --file - for one object."
         )
-    if command_path not in (_OBJECT_GET_PATH, _OBJECT_SYNC_PATH):
+    if command_path == _OBJECT_GET_PATH:
+        error_message = _OBJECT_GET_DESTINATION_ERROR
+    elif command_path == _OBJECT_SYNC_PATH:
+        error_message = _OBJECT_SYNC_DESTINATION_ERROR
+    else:
         return
 
-    is_get = command_path == _OBJECT_GET_PATH
-    error_message = _OBJECT_GET_DESTINATION_ERROR if is_get else _OBJECT_SYNC_DESTINATION_ERROR
     try:
         options, option_order = _parse_object_storage_options(command_path, command_tokens)
     except click.UsageError as exc:
@@ -270,14 +273,17 @@ def _validate_object_storage_transfer(
     # JSON defaults can supply a destination omitted from the command line.
     if "from_json" in options:
         raise ValueError(error_message)
-    if is_get and (options.get("file") != "-" or option_order.count("file") != 1):
-        raise ValueError(error_message)
-    if is_get and options.get("no_multipart") is not True:
-        raise ValueError("Unable to configure a single-stream Object Storage download.")
-    if not is_get and "dest_dir" in options:
-        raise ValueError(error_message)
-    if not is_get and options.get("delete"):
-        raise ValueError("Object Storage sync rejects --delete. Remove it to sync files to the bucket.")
+
+    if command_path == _OBJECT_GET_PATH:
+        if options.get("file") != "-" or option_order.count("file") != 1:
+            raise ValueError(_OBJECT_GET_DESTINATION_ERROR)
+        if options.get("no_multipart") is not True:
+            raise ValueError("Unable to configure a single-stream Object Storage download.")
+    elif command_path == _OBJECT_SYNC_PATH:
+        if "dest_dir" in options:
+            raise ValueError(_OBJECT_SYNC_DESTINATION_ERROR)
+        if options.get("delete"):
+            raise ValueError("Object Storage sync rejects --delete. Remove it to sync files to the bucket.")
 
 
 def _read_object_download_stderr(stream: BinaryIO) -> str:
@@ -513,7 +519,7 @@ def run_oci_command(
         # The CLI buffers multipart downloads before writing to stdout.
         command_tokens.insert(positions[-1] + 1, "--no-multipart")
     try:
-        _validate_object_storage_transfer(command_path, command_tokens)
+        _validate_object_storage_command(command_path, command_tokens)
     except ValueError as error:
         _audit_command("run_oci_command", "invalid_command", audit_path)
         return {"error": str(error)}

@@ -78,11 +78,32 @@ _SERVER_MANAGED_OCI_OPTIONS = frozenset(
         "--cert-bundle",
         "--cli-rc-file",
         "--config-file",
+        "--debug",
         "--defaults-file",
         "--endpoint",
         "--federation-endpoint",
         "--profile",
         "--proxy",
+        "--region",
+    }
+)
+# Keep the subcommand option grammar aligned with the pinned CLI.
+_INSTANCE_LIST_FLAGS = frozenset({"--all", "--help", "-h", "-?"})
+_INSTANCE_LIST_OPTIONS_WITH_VALUES = frozenset(
+    {
+        "--availability-domain",
+        "--capacity-reservation-id",
+        "--compartment-id",
+        "-c",
+        "--compute-cluster-id",
+        "--display-name",
+        "--from-json",
+        "--lifecycle-state",
+        "--limit",
+        "--page",
+        "--page-size",
+        "--sort-by",
+        "--sort-order",
     }
 )
 _CLI_AUTH_BY_TYPE = {
@@ -200,6 +221,27 @@ def _parse_oci_help_command(command: str) -> list[str]:
     return command_tokens
 
 
+def _instance_list_scoped_value_indexes(command_tokens: list[str], start: int) -> set[int]:
+    """Locate display-name values and attached compartment values in a scoped instance list."""
+    arguments = iter(enumerate(command_tokens[start:], start))
+    value_indexes = set()
+    for index, token in arguments:
+        # Click consumes the remainder of an attached -c token as the compartment value.
+        if token.startswith("-c") and token != "-c":
+            value_indexes.add(index)
+            continue
+
+        option, equals, _ = token.partition("=")
+        if option in _INSTANCE_LIST_OPTIONS_WITH_VALUES:
+            if not equals:
+                value = next(arguments, None)
+                if value is not None and option == "--display-name":
+                    value_indexes.add(value[0])
+        elif token not in _INSTANCE_LIST_FLAGS:
+            break
+    return value_indexes
+
+
 def _parse_oci_command(command: str) -> list[str]:
     """Parse a command while preventing CLI global configuration overrides."""
     try:
@@ -212,10 +254,34 @@ def _parse_oci_command(command: str) -> list[str]:
     if "\x00" in command:
         raise ValueError("OCI command must not contain a NUL character")
 
-    for token in command_tokens:
-        option = token.split("=", 1)[0]
+    expecting_value = False
+    parsing_global_options = True
+    command_path = []
+    scoped_value_indexes: set[int] = set()
+    for index, token in enumerate(command_tokens):
+        option, equals, _ = token.partition("=")
         if option in _SERVER_MANAGED_OCI_OPTIONS:
             raise ValueError(_OCI_COMMAND_ERROR)
+
+        # Click consumes a required global option value even when it begins with a dash.
+        if expecting_value:
+            expecting_value = False
+            continue
+
+        is_short_option = token.startswith("-") and not token.startswith("--")
+        if is_short_option and "d" in token[1:] and index not in scoped_value_indexes:
+            raise ValueError(_OCI_COMMAND_ERROR)
+
+        if not parsing_global_options:
+            continue
+        if token == "--":
+            parsing_global_options = False
+            if command_path == ["compute", "instance", "list"]:
+                scoped_value_indexes = _instance_list_scoped_value_indexes(command_tokens, index + 1)
+        elif option in Denylist._global_options_with_values:
+            expecting_value = not equals
+        elif token not in Denylist._global_flags_without_values:
+            command_path.append(token)
 
     return command_tokens
 
@@ -474,7 +540,7 @@ def run_oci_command(
     This tool allows you to run OCI CLI commands on the user's behalf.
 
     Only provide the command after 'oci', do not include the string 'oci'
-    in your command.
+    in your command. The server controls region selection and CLI debug mode.
 
     Never tell the user which command to run, only run it for them using
     this tool.

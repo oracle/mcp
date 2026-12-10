@@ -24,11 +24,15 @@
   Record CLI launch failures without exception text.
 - Block `os object bulk-upload` and `session export` in the OCI API MCP
   command denylist.
+- Reject caller-supplied region and debug options in `run_oci_command`. Set the region through the configured OCI profile or the server's `OCI_CLI_REGION` environment variable.
 
 ### Fixed
 
 - Preserve the OCI CLI exit code and diagnostics when a failed Object Storage
   download ends partway through a UTF-8 character.
+- Accept dash-prefixed display names after the global option separator in
+  `compute instance list`, including separate and attached values for the
+  `-c` compartment shortcut.
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
 ## 2.3.0

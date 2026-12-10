@@ -50,7 +50,12 @@ def audit_records(monkeypatch):
         ("compute instance list --help '{secret}\x00'", "invalid_command", False, "unknown"),
         ("--{secret} compute instance list", "denied", False, "unknown"),
         ("--query compute network vcn list --display-name {secret}", "success", True, "network vcn list"),
-        ("compute --region={secret} instance list --query={secret}", "success", True, "compute instance list"),
+        (
+            "compute --opc-request-id={secret} instance list --query={secret}",
+            "success",
+            True,
+            "compute instance list",
+        ),
         ("compute {secret} instance list --display-name {secret}", "success", True, "compute"),
         ("'{secret} compute instance list' --display-name {secret}", "success", True, "unknown"),
         ("compute --{secret} instance list --display-name {secret}", "success", True, "compute"),

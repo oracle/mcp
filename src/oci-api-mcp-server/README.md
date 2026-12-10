@@ -38,9 +38,34 @@ authentication from the selected profile's direct configuration. The server reje
 
 The server owns OCI CLI authentication and connection configuration. Commands cannot supply
 global overrides such as `--auth`, `--profile`, `--config-file`, `--endpoint`, or `--proxy`.
+Set the region in the configured OCI profile or through `OCI_CLI_REGION` in the server
+environment. `run_oci_command` rejects caller-supplied `--region`, `--debug`, and `-d`,
+including `-d` in grouped short flags.
+
 The server also uses an empty OCI CLI RC file, so command and parameter aliases, canned queries,
 defaults, and settings from a user CLI RC file are not applied.
 Use least-privilege IAM and protect secrets.
+
+### Command argument examples
+
+For `generative-ai imported-model create-from-objectstorage`, set the source bucket's
+region in the `region` field of `--from-json`. The Generative AI API client uses the
+server-configured region.
+
+```text
+generative-ai imported-model create-from-objectstorage --from-json '{
+  "compartmentId": "<compartment-ocid>",
+  "namespace": "<object-storage-namespace>",
+  "bucketName": "<bucket-name>",
+  "prefixName": "<model-prefix>",
+  "region": "us-phoenix-1"
+}'
+```
+
+Use `--option=value` when a subcommand option value begins with a dash. For example,
+pass `--display-name=-daily` to filter by the display name `-daily`.
+For `compute instance list`, place `--` before the subcommand options to pass the
+display name separately, as in `-- --display-name -daily`.
 
 ### Downloading Object Storage objects
 

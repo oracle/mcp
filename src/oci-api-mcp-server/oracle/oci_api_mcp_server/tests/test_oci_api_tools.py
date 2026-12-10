@@ -17,10 +17,11 @@ from unittest.mock import ANY, MagicMock, patch
 
 import click
 import pytest
+from click.testing import CliRunner
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from oci.config import DEFAULT_LOCATION
-from oci_cli import dynamic_loader
+from oci_cli import cli_root, cli_util, dynamic_loader, final_command_processor
 from oci_cli.cli_root import cli as oci_cli
 import oracle.oci_api_mcp_server.server as server
 from oracle.oci_api_mcp_server import __project__
@@ -227,9 +228,18 @@ class TestOCITools:
             assert "Error: Some error" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("region_override", [None, "us-phoenix-1"])
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
-    async def test_run_oci_command_success(self, mock_run):
+    async def test_run_oci_command_success(self, mock_run, monkeypatch, tmp_path, region_override):
         command = "compute instance list"
+        config_file = tmp_path / "oci_config"
+        config_file.write_text("[TEST]\nregion=us-ashburn-1\n")
+        monkeypatch.setenv("OCI_CONFIG_FILE", str(config_file))
+        monkeypatch.setenv("OCI_CONFIG_PROFILE", "TEST")
+        if region_override is None:
+            monkeypatch.delenv("OCI_CLI_REGION", raising=False)
+        else:
+            monkeypatch.setenv("OCI_CLI_REGION", region_override)
 
         mock_result = MagicMock()
         mock_result.stdout = '{"key": "value"}'
@@ -246,6 +256,23 @@ class TestOCITools:
                 "error": mock_result.stderr,
                 "returncode": mock_result.returncode,
             }
+
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0] == [
+            OCI_CLI,
+            "--cli-rc-file",
+            os.devnull,
+            "--config-file",
+            str(config_file),
+            "--profile",
+            "TEST",
+            "--auth",
+            "api_key",
+            "compute",
+            "instance",
+            "list",
+        ]
+        assert mock_run.call_args.kwargs["env"].get("OCI_CLI_REGION") == region_override
 
     @pytest.mark.asyncio
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -559,6 +586,35 @@ class TestOCITools:
             "compute instance list --auth-purpose service-principal",
             "compute instance list --profile OTHER",
             "compute instance list --config-file=/tmp/config",
+            "--region us-phoenix-1 compute instance list",
+            "compute instance list --region=us-phoenix-1",
+            "generative-ai imported-model create-from-objectstorage -- --region us-phoenix-1",
+            "--debug compute instance list",
+            "compute instance list --debug=true",
+            "compute instance list -d",
+            "compute instance list --display-name -daily",
+            "compute instance list -- --display-name -daily -d",
+            "compute instance list -- --display-name -daily --debug",
+            "compute instance list -- --display-name -daily --region us-phoenix-1",
+            "compute instance list -- -c ocid1.compartment.oc1..example --display-name -daily -d",
+            (
+                "compute instance list -- -c ocid1.compartment.oc1..example "
+                "--display-name -daily --region=us-phoenix-1"
+            ),
+            "compute instance list -cocid1.compartment.oc1..example -- --display-name -daily",
+            "compute instance list -- -cocid1.compartment.oc1..example --display-name -daily -d",
+            (
+                "compute instance list -- -cocid1.compartment.oc1..example "
+                "--display-name -daily --region=us-phoenix-1"
+            ),
+            "compute instance list -- --page --display-name -d",
+            "compute instance list -- -- --display-name -daily",
+            "compute instance list --opc-request-id -- --display-name -daily",
+            "compute instance list --opc-request-id -demo -d",
+            "compute instance list --opc-request-id=-demo -d",
+            "-dd compute instance list",
+            "compute -hd instance list",
+            "compute instance -dh list",
             "--cli-rc-file /tmp/other-rc compute instance list",
             "--defaults-file=/tmp/other-rc compute instance list",
             "compute instance list --endpoint https://example.invalid",
@@ -573,6 +629,97 @@ class TestOCITools:
 
         assert result == {"error": "OCI command contains a server-managed global option"}
         mock_run.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "options",
+        [
+            ["--opc-request-id", "-demo"],
+            ["--opc-request-id=-demo"],
+            ["--display-name=-daily"],
+            ["--", "--display-name", "-daily"],
+            ["--", "-c", "ocid1.compartment.oc1..example", "--display-name", "-daily"],
+            ["--", "-cocid1.compartment.oc1..example", "--display-name", "-daily"],
+            [
+                "--output",
+                "json",
+                "--",
+                "--compartment-id",
+                "ocid1.compartment.oc1..example",
+                "--all",
+                "--sort-by=DISPLAYNAME",
+                "--display-name",
+                "-daily",
+            ],
+        ],
+    )
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_accepts_dash_prefixed_option_value(self, mock_run, options):
+        args = ["compute", "instance", "list", *options]
+        command = " ".join(args)
+        mock_run.return_value = MagicMock(stdout="{}", stderr="", returncode=0)
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert result == {"command": command, "output": {}, "error": "", "returncode": 0}
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0][-len(args):] == args
+
+    @pytest.mark.asyncio
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_keeps_model_import_source_and_api_regions_separate(
+        self, mock_run, monkeypatch
+    ):
+        operator_region = "us-ashburn-1"
+        source_region = "us-phoenix-1"
+        args = [
+            "generative-ai",
+            "imported-model",
+            "create-from-objectstorage",
+            "--from-json",
+            json.dumps(
+                {
+                    "compartmentId": "ocid1.compartment.oc1..example",
+                    "namespace": "example-namespace",
+                    "bucketName": "example-bucket",
+                    "prefixName": "example-model",
+                    "region": source_region,
+                }
+            ),
+        ]
+        monkeypatch.setenv("OCI_CLI_REGION", operator_region)
+        mock_run.return_value = MagicMock(stdout="{}", stderr="", returncode=0)
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": shlex.join(args)})).data
+
+        assert result["returncode"] == 0
+        mock_run.assert_called_once()
+        cli_args = mock_run.call_args.args[0]
+        assert cli_args[-len(args):] == args
+        cli_region = mock_run.call_args.kwargs["env"]["OCI_CLI_REGION"]
+        assert cli_region == operator_region
+
+        # Run the forwarded arguments through the pinned CLI with a fake SDK client.
+        dynamic_loader.load_service("generative-ai")
+        sdk_client = MagicMock()
+        with (
+            patch.dict(os.environ, {"OCI_CLI_REGION": cli_region}, clear=True),
+            # The CLI replaces Click's error formatter during invocation.
+            patch.object(click.UsageError, "show", click.UsageError.show),
+            patch.object(cli_root, "check_key_for_security"),
+            patch.object(cli_util, "build_client", return_value=sdk_client) as build_client,
+            patch.object(cli_util, "render_response"),
+        ):
+            cli_result = CliRunner().invoke(oci_cli, cli_args[1:])
+
+        assert cli_result.exit_code == 0, cli_result.output
+        build_client.assert_called_once()
+        assert build_client.call_args.args[2].obj["region"] == operator_region
+        sdk_client.create_imported_model.assert_called_once()
+        request = sdk_client.create_imported_model.call_args.kwargs["create_imported_model_details"]
+        assert request["dataSource"]["region"] == source_region
 
     @pytest.mark.asyncio
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -606,12 +753,12 @@ class TestOCITools:
         "command",
         [
             "raw-request --http-method GET --target-uri https://169.254.169.254",
-            "--debug raw-request --http-method=GET --target-uri=https://example.com",
+            "--raw-output raw-request --http-method=GET --target-uri=https://example.com",
             "--connection-timeout 5 raw-request --http-method GET --target-uri https://example.com",
             "--realm-specific-endpoint raw-request --http-method GET --target-uri https://example.com",
             "--opc-request-id request123 raw-request --http-method GET --target-uri https://example.com",
             "--enable-propagation True raw-request --http-method GET --target-uri https://example.com",
-            "-d raw-request --http-method GET --target-uri https://example.com",
+            "-h raw-request --http-method GET --target-uri https://example.com",
         ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -628,7 +775,7 @@ class TestOCITools:
         ("command_path", "object_name", "file_option"),
         [
             ("os object get", "example.txt", "--file -"),
-            ("--region us-ashburn-1 os object get", "example.txt", "--file=-"),
+            ("--opc-request-id request123 os object get", "example.txt", "--file=-"),
             ("os object get", "--file", "--file -"),
             ("os object get", "--from-json", "--file=-"),
             ("--opc-client-request-id get os object get", "example.txt", "--file -"),
@@ -780,7 +927,7 @@ class TestOCITools:
             ("os object get", "--file {destination}", "symlink"),
             ("os object get", "--file {destination}", "new"),
             ("os object get", "--file - --file={destination}", "existing"),
-            ("--region=us-ashburn-1 os object get", "--file={destination}", "existing"),
+            ("--opc-request-id=request123 os object get", "--file={destination}", "existing"),
             ("os object -- get", "--file={destination}", "existing"),
             ("os object get", "--file", "existing"),
             ("os object get", "--file - --from-json '{}'", "existing"),
@@ -916,9 +1063,9 @@ class TestOCITools:
     @pytest.mark.parametrize(
         "command",
         [
-            "-dd compute instance terminate --instance-id ocid1.instance.oc1..example",
-            "compute -dd instance terminate --instance-id ocid1.instance.oc1..example",
-            "compute instance -dd terminate --instance-id ocid1.instance.oc1..example",
+            "-hh compute instance terminate --instance-id ocid1.instance.oc1..example",
+            "compute -hh instance terminate --instance-id ocid1.instance.oc1..example",
+            "compute instance -hh terminate --instance-id ocid1.instance.oc1..example",
         ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
@@ -1128,6 +1275,26 @@ class TestOCITools:
 
         assert Denylist._global_flags_without_values == cli_flags
         assert Denylist._global_options_with_values == cli_options_with_values
+
+    def test_instance_list_option_grammar_matches_pinned_cli(self, monkeypatch):
+        dynamic_loader.load_service("compute")
+        compute = oci_cli.commands["compute"]
+        instance_list = compute.commands["instance"].commands["list"]
+
+        # Apply the CLI's startup shortcuts to the lazily loaded command.
+        for param in instance_list.params:
+            monkeypatch.setattr(param, "opts", param.opts.copy())
+        with patch.object(cli_util, "collect_commands", return_value=[instance_list]):
+            final_command_processor.add_shortcuts()
+
+        flags = {option for param in instance_list.params if param.is_flag for option in param.opts}
+        value_options = [param for param in instance_list.params if not param.is_flag]
+
+        assert server._INSTANCE_LIST_FLAGS == flags
+        assert server._INSTANCE_LIST_OPTIONS_WITH_VALUES == {
+            option for param in value_options for option in param.opts
+        }
+        assert all(param.nargs == 1 for param in value_options)
 
     def test_denylist_does_not_scan_option_values_as_command_words(self):
         denylist = Denylist(MagicMock())

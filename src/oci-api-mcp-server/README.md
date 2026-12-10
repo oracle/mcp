@@ -67,6 +67,29 @@ pass `--display-name=-daily` to filter by the display name `-daily`.
 For `compute instance list`, place `--` before the subcommand options to pass the
 display name separately, as in `-- --display-name -daily`.
 
+### Downloading Object Storage objects
+
+To read a single text object, pass this command to `run_oci_command`:
+
+```text
+os object get --namespace example --bucket-name reports --name report.txt --file -
+```
+
+Specify `--file -` once and supply the other options directly. The tool downloads
+up to 1 MiB (1,048,576 bytes) of UTF-8 text in a single stream. It stops the download
+and returns an error if the byte limit is exceeded. Use `--range` to request a
+smaller byte range that starts and ends on UTF-8 character boundaries.
+
+A successful download requires valid UTF-8. The tool returns the content in
+`output` as parsed JSON when possible or as text otherwise. When the CLI exits
+with an error, the tool returns its exit code and diagnostics. Invalid bytes in
+partial output appear as replacement characters. Host file destinations and
+`--from-json` are unsupported for `os object get`.
+
+The tool rejects `os object bulk-download` and `os object sync --dest-dir` before
+starting the OCI CLI. For local-to-bucket sync, supply `--src-dir` and the other
+options directly. The tool rejects `--delete` and `--from-json` for sync.
+
 ## Audit log
 
 The audit log records tool and resource names, outcomes, and OCI CLI failure

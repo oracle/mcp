@@ -59,6 +59,13 @@ def audit_records(monkeypatch):
         ("compute {secret} instance list --display-name {secret}", "success", True, "compute"),
         ("'{secret} compute instance list' --display-name {secret}", "success", True, "unknown"),
         ("compute --{secret} instance list --display-name {secret}", "success", True, "compute"),
+        ("os object get --bucket-name bucket --name {secret} --file -", "success", True, "os object get"),
+        (
+            "os object get --bucket-name bucket --name object --file {secret}",
+            "invalid_command",
+            False,
+            "os object get",
+        ),
     ],
 )
 async def test_run_audits_outcome_without_request_data(
@@ -68,13 +75,14 @@ async def test_run_audits_outcome_without_request_data(
     monkeypatch.setenv("OCI_CONFIG_PROFILE", f"{SECRET_MARKER}-profile")
     command = command.format(secret=SECRET_MARKER)
 
-    def run_cli(argv, **kwargs):
+    def run_cli(argv, env, **kwargs):
         assert executed
-        assert SECRET_MARKER in argv[-1]
+        assert any(SECRET_MARKER in arg for arg in argv)
         assert "action=run_oci_command outcome=accepted" in audit_records.getvalue()
         return subprocess.CompletedProcess(argv, 0, "{}", "")
 
     monkeypatch.setattr(server.subprocess, "run", run_cli)
+    monkeypatch.setattr(server, "_run_object_download", run_cli)
     async with Client(server.mcp) as client:
         result = await client.call_tool("run_oci_command", {"command": command})
 
@@ -84,6 +92,24 @@ async def test_run_audits_outcome_without_request_data(
     assert "forged audit record" not in audit_log
     assert f"action=run_oci_command outcome={outcome} command_path={command_path!r}" in audit_log
     assert ("action=run_oci_command outcome=accepted" in audit_log) is executed
+
+
+@pytest.mark.asyncio
+async def test_failed_download_audits_exit_code_without_output(monkeypatch, audit_records):
+    monkeypatch.setenv("OCI_CLI_AUTH", "api_key")
+    download = Mock(return_value=subprocess.CompletedProcess([], 7, "partial text", SECRET_MARKER))
+    monkeypatch.setattr(server, "_run_object_download", download)
+    command = "os object get --bucket-name bucket --name object --file -"
+
+    async with Client(server.mcp) as client:
+        result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+    assert result["returncode"] == 7
+    assert result["error"] == SECRET_MARKER
+    audit_log = audit_records.getvalue()
+    assert "action=run_oci_command outcome=accepted command_path='os object get'" in audit_log
+    assert "action=run_oci_command outcome=cli_error command_path='os object get' returncode=7" in audit_log
+    assert SECRET_MARKER not in audit_log
 
 
 @pytest.mark.asyncio
@@ -141,6 +167,7 @@ def server_audit_handler(audit_destination, monkeypatch):
 
 _CLI_CALLS = [
     (server.run_oci_command, ("compute instance list",)),
+    (server.run_oci_command, ("os object get --bucket-name bucket --name object --file -",)),
     (server.get_oci_command_help, ("compute instance list",)),
     (server.get_oci_commands, ()),
 ]
@@ -154,18 +181,22 @@ def test_failed_pre_execution_audit_write_blocks_cli(
     server_audit_handler.maxBytes = audit_destination.stat().st_size + 1
     monkeypatch.setattr(server_audit_handler, "_open", Mock(side_effect=PermissionError("cannot reopen")))
     launch = Mock(return_value=subprocess.CompletedProcess([], 0, "{}", ""))
+    spawn = Mock()
     monkeypatch.setattr(server.subprocess, "run", launch)
+    monkeypatch.setattr(server.subprocess, "Popen", spawn)
 
     with pytest.raises(RuntimeError, match="Unable to write the pre-execution OCI audit record"):
         invoke(*args)
 
     launch.assert_not_called()
+    spawn.assert_not_called()
 
 
 @pytest.mark.parametrize(("invoke", "args"), _CLI_CALLS)
 def test_cli_launch_failure_audits_fixed_error(monkeypatch, audit_records, invoke, args):
     monkeypatch.setenv("OCI_CLI_AUTH", "api_key")
     monkeypatch.setattr(server.subprocess, "run", Mock(side_effect=OSError(SECRET_MARKER)))
+    monkeypatch.setattr(server.subprocess, "Popen", Mock(side_effect=OSError(SECRET_MARKER)))
 
     with pytest.raises(OSError, match="Unable to launch the OCI CLI") as error:
         invoke(*args)

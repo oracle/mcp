@@ -30,14 +30,18 @@ Register `${ORACLE_MCP_BASE_URL}/auth/callback` in the OCI IAM confidential appl
 
 FastMCP 4.2.2 dynamically registers MCP OAuth clients as public clients. Clients that declare `application_type: web` must register a non-loopback HTTPS redirect URI. Native MCP clients can register a loopback HTTP redirect URI.
 
+### Restricted writes
+
+`run_instance_agent_command` requires explicit opt-in. Set `ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true` in the server process environment before starting either transport. By default, the restricted tools are omitted from discovery and calls are rejected. Restart the server and refresh tool discovery after changing the setting. OCI IAM permissions still apply.
+
+Tool listings include MCP annotations that describe read-only behavior and potential side effects.
+
 ## Tools
 
 | Tool Name | Description |
 | --- | --- |
-| list_instance_agent_commands | List instance agent commands |
-| get_instance_agent_command | Get instance agent command by ID |
-| create_instance_agent_command | Create a new instance agent command |
-| list_instance_agent_command_executions | List command executions for an instance agent command |
+| run_instance_agent_command | Run a command on an instance (opt-in required) |
+| list_instance_agent_command_executions | List command executions for an instance |
 
 ⚠️ **NOTE**: `stdio` uses the configured OCI CLI profile. HTTP uses the authenticated OCI IAM user and does not use the local OCI CLI profile for request authentication.
 

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- `terminate_instance` and `update_instance` require explicit opt-in. Set `ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true` before starting the server to enable these tools.
+
+### Added
+
+- MCP tool annotations describe read-only behavior and potential side effects.
+
 ## 2.2.0
 
 ### Changed

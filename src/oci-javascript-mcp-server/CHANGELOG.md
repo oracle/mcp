@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- Require Podman 6.1.0 or newer for `run_javascript`. Older releases are
+  rejected before the sandbox creates its network or container.
+
 ### Fixed
 
 - Validate Object Storage namespace names before invoking SDK operations so

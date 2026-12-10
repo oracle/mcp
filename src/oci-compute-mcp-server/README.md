@@ -33,6 +33,12 @@ FastMCP 4.2.2 dynamically registers MCP OAuth clients as public clients. Clients
 
 For current credential paths, their relationship to Common's shared requirements, and source/test evidence limits, see [Compute authentication](docs/authentication.md). This explains the existing implementation without changing the startup procedure above.
 
+### Restricted writes
+
+`terminate_instance` and `update_instance` require explicit opt-in. Set `ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true` in the server process environment before starting either transport. By default, the restricted tools are omitted from discovery and calls are rejected. Restart the server and refresh tool discovery after changing the setting. OCI IAM permissions still apply.
+
+Tool listings include MCP annotations that describe read-only behavior and potential side effects.
+
 ## Tools
 
 | Tool Name | Description |

@@ -355,16 +355,15 @@ class TestComputeTools:
             assert "'message': 'Internal server error'" in str(e.value)
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_compute_mcp_server.server.get_compute_client")
-    async def test_terminate_instance(self, mock_get_client):
+    async def test_terminate_instance(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
         mock_delete_response = create_autospec(oci.response.Response)
         mock_delete_response.status = 204
         mock_client.terminate_instance.return_value = mock_delete_response
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             call_tool_result = await client.call_tool(
                 "terminate_instance",
                 {
@@ -375,11 +374,12 @@ class TestComputeTools:
 
             assert result["status"] == 204
 
+        mock_client.terminate_instance.assert_called_once_with("instance1")
+
     @pytest.mark.asyncio
-    @patch("oracle.oci_compute_mcp_server.server.get_compute_client")
-    async def test_terminate_instance_exception(self, mock_get_client):
+    async def test_terminate_instance_exception(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
         # Mock the client to raise an exception
         mock_client.terminate_instance.side_effect = oci.exceptions.ServiceError(
@@ -390,7 +390,7 @@ class TestComputeTools:
             headers={},
         )
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             with pytest.raises(fastmcp.exceptions.ToolError) as e:
                 await client.call_tool(
                     "terminate_instance",
@@ -406,13 +406,12 @@ class TestComputeTools:
             assert "'message': 'Internal server error'" in str(e.value)
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_compute_mcp_server.server.get_compute_client")
-    async def test_update_instance(self, mock_get_client):
+    async def test_update_instance(self, mock_write_client_factory, write_enabled_server):
         ocpus = 2
         memory_in_gbs = 16
 
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
         mock_update_response = create_autospec(oci.response.Response)
         mock_update_response.data = oci.core.models.Instance(
@@ -423,7 +422,7 @@ class TestComputeTools:
         )
         mock_client.update_instance.return_value = mock_update_response
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             call_tool_result = await client.call_tool(
                 "update_instance",
                 {
@@ -437,11 +436,12 @@ class TestComputeTools:
             assert result["shape_config"]["ocpus"] == ocpus
             assert result["shape_config"]["memory_in_gbs"] == memory_in_gbs
 
+        mock_client.update_instance.assert_called_once()
+
     @pytest.mark.asyncio
-    @patch("oracle.oci_compute_mcp_server.server.get_compute_client")
-    async def test_update_instance_exception(self, mock_get_client):
+    async def test_update_instance_exception(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
         # Mock the client to raise an exception
         mock_client.update_instance.side_effect = oci.exceptions.ServiceError(
@@ -452,7 +452,7 @@ class TestComputeTools:
             headers={},
         )
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             with pytest.raises(fastmcp.exceptions.ToolError) as e:
                 await client.call_tool(
                     "update_instance",

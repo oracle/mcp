@@ -113,7 +113,7 @@ The Common consumer/requirements entries and current coverage descriptions were 
 | Wider OCI auth adoption | Many SDK-backed servers still construct credentials locally. IoT/OpenSearch also have token-failure fallback behavior that differs from Common; a local implementation is not a shared-policy exception | [All server guides](#selected-component-context), especially [IoT](../src/oci-iot-mcp-server/AGENTS.md) and [OpenSearch](../src/oci-opensearch-mcp-server/AGENTS.md); root/Common requirements remain authoritative |
 | DB Observability setup | README development instructions use removed Make tooling; use the inherited Moon test task and root lint definition | [DB Observability guide](../src/oci-db-observability-mcp-server/AGENTS.md), native manifests and inherited Moon tasks; dependency remediation is separate work |
 | Excluded Python validation | DBTools has live OCI tests; MySQL lacks a native test/coverage procedure; DB Doc lacks tests and references absent requirements.txt | [DBTools](../src/dbtools-mcp-server/AGENTS.md), [MySQL](../src/mysql-mcp-server/AGENTS.md), [DB Doc](../src/oracle-db-doc-mcp-server/AGENTS.md); each guide records prerequisites and limits |
-| Native/source mismatches | Instance Agent and Usage README tool tables differ from registration | [Instance Agent](../src/oci-compute-instance-agent-mcp-server/AGENTS.md), [Usage](../src/oci-usage-mcp-server/AGENTS.md); inspect current native sources before edits |
+| Native/source mismatch | The Usage README tool table differs from registration | [Usage](../src/oci-usage-mcp-server/AGENTS.md); inspect current native sources before edits |
 
 ## Evidence and context routes
 

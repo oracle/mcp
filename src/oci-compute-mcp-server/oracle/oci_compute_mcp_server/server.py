@@ -10,8 +10,10 @@ from typing import Literal, Optional
 
 import oci
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.oci import OCIProvider
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.tools import tool
 from fastmcp.utilities.auth import parse_scopes
 from oracle.oci_compute_mcp_server.consts import (
     DEFAULT_MEMORY_IN_GBS,
@@ -34,6 +36,28 @@ from pydantic import Field
 from . import __project__, __version__
 
 logger = Logger(__name__, level="INFO")
+
+_RESTRICTED_WRITES_ENABLED = os.getenv("ORACLE_MCP_ENABLE_RESTRICTED_WRITES") == "true"
+
+_READ_TOOL_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": True,
+}
+
+_ADDITIVE_WRITE_ANNOTATIONS = {
+    **_READ_TOOL_ANNOTATIONS,
+    "readOnlyHint": False,
+    "idempotentHint": False,
+}
+
+_DESTRUCTIVE_WRITE_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 
 mcp = FastMCP(name=__project__)
 
@@ -101,7 +125,7 @@ def get_compute_client():
     return oci.core.ComputeClient(config, **_get_oci_client_kwargs(signer))
 
 
-@mcp.tool(description="List Instances in a given compartment")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="List Instances in a given compartment")
 def list_instances(
     compartment_id: str = Field(..., description="The OCID of the compartment"),
     limit: Optional[int] = Field(
@@ -162,7 +186,7 @@ def list_instances(
         raise e
 
 
-@mcp.tool(description="Get Instance with a given instance OCID")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Get Instance with a given instance OCID")
 def get_instance(instance_id: str = Field(..., description="The OCID of the instance")) -> Instance:
     try:
         client = get_compute_client()
@@ -178,6 +202,7 @@ def get_instance(instance_id: str = Field(..., description="The OCID of the inst
 
 
 @mcp.tool(
+    annotations=_ADDITIVE_WRITE_ANNOTATIONS,
     description="Create a new instance. "
     "Another word for instance could be compute, server, or virtual machine"
 )
@@ -277,8 +302,11 @@ def launch_instance(
         raise e
 
 
-@mcp.tool(description="Delete instance with given instance OCID")
+@tool(annotations=_DESTRUCTIVE_WRITE_ANNOTATIONS, description="Delete instance with given instance OCID")
 def terminate_instance(instance_id: str = Field(..., description="The OCID of the instance")) -> Response:
+    if not _RESTRICTED_WRITES_ENABLED:
+        raise ToolError("Restricted writes require ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true.")
+
     try:
         client = get_compute_client()
 
@@ -291,7 +319,10 @@ def terminate_instance(instance_id: str = Field(..., description="The OCID of th
         raise e
 
 
-@mcp.tool(description="Update instance. This may restart the instance, so warn the user")
+@tool(
+    annotations=_DESTRUCTIVE_WRITE_ANNOTATIONS,
+    description="Update instance. This may restart the instance, so warn the user",
+)
 def update_instance(
     instance_id: str = Field(..., description="The OCID of the instance"),
     ocpus: Optional[int] = Field(
@@ -303,6 +334,9 @@ def update_instance(
         description="The total amount of memory in gigabytes to assigned to the instance",
     ),
 ) -> Instance:
+    if not _RESTRICTED_WRITES_ENABLED:
+        raise ToolError("Restricted writes require ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true.")
+
     try:
         client = get_compute_client()
 
@@ -324,7 +358,15 @@ def update_instance(
         raise e
 
 
-@mcp.tool(description="List images in a given compartment, optionally filtered by operating system")
+if _RESTRICTED_WRITES_ENABLED:
+    mcp.add_tool(terminate_instance)
+    mcp.add_tool(update_instance)
+
+
+@mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
+    description="List images in a given compartment, optionally filtered by operating system",
+)
 def list_images(
     compartment_id: str = Field(..., description="The OCID of the compartment"),
     operating_system: Optional[str] = Field(None, description="The operating system to filter with"),
@@ -374,7 +416,7 @@ def list_images(
         raise e
 
 
-@mcp.tool(description="Get Image with a given image OCID")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Get Image with a given image OCID")
 def get_image(image_id: str = Field(..., description="The OCID of the image")) -> Image:
     try:
         client = get_compute_client()
@@ -389,7 +431,10 @@ def get_image(image_id: str = Field(..., description="The OCID of the image")) -
         raise e
 
 
-@mcp.tool(description="Perform the desired action on a given instance")
+@mcp.tool(
+    annotations=_DESTRUCTIVE_WRITE_ANNOTATIONS,
+    description="Perform the desired action on a given instance",
+)
 def instance_action(
     instance_id: str = Field(..., description="The OCID of the instance"),
     action: Literal[
@@ -416,7 +461,10 @@ def instance_action(
         raise e
 
 
-@mcp.tool(description="List vnic attachments in a given compartment and/or on a given instance. ")
+@mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
+    description="List vnic attachments in a given compartment and/or on a given instance. ",
+)
 def list_vnic_attachments(
     compartment_id: str = Field(
         ...,
@@ -470,7 +518,7 @@ def list_vnic_attachments(
         raise e
 
 
-@mcp.tool(description="Get Vnic Attachment with a given OCID")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Get Vnic Attachment with a given OCID")
 def get_vnic_attachment(
     vnic_attachment_id: str = Field(..., description="The OCID of the vnic attachment"),
 ) -> VnicAttachment:

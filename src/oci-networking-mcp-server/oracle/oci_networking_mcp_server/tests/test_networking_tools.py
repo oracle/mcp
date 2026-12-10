@@ -108,16 +108,15 @@ class TestNetworkingTools:
             assert result["id"] == "vcn1"
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_networking_mcp_server.server.get_networking_client")
-    async def test_delete_vcn(self, mock_get_client):
+    async def test_delete_vcn(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
         mock_delete_response = create_autospec(oci.response.Response)
         mock_delete_response.status = 204
         mock_client.delete_vcn.return_value = mock_delete_response
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             call_tool_result = await client.call_tool(
                 "delete_vcn",
                 {
@@ -128,14 +127,15 @@ class TestNetworkingTools:
 
             assert result["status"] == 204
 
+        mock_client.delete_vcn.assert_called_once_with("vcn1")
+
     @pytest.mark.asyncio
-    @patch("oracle.oci_networking_mcp_server.server.get_networking_client")
-    async def test_delete_vcn_error(self, mock_get_client):
+    async def test_delete_vcn_error(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
         mock_client.delete_vcn.side_effect = Exception("delete vcn failed")
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             with pytest.raises(ToolError):
                 await client.call_tool("delete_vcn", {"vcn_id": "bad"})
 

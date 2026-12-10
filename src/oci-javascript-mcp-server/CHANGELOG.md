@@ -2,15 +2,16 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- Require Podman 6.1.0 or newer for `run_javascript`. Older releases are
+  rejected before the sandbox creates its network or container.
+
 ### Fixed
 
 - Validate Object Storage namespace names before invoking SDK operations so
   requests use the intended OCI HTTPS endpoint. Operations such as
   `getNamespace` continue to work without a namespace name.
-
-- Remove the execution network with `podman network rm` so cleanup works on
-  versions that do not support `--ignore`. Exit code 1 means the network is
-  already absent. Other removal errors are reported.
 
 ## 0.2.0
 

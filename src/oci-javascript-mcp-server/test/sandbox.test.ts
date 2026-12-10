@@ -252,8 +252,20 @@ test("Podman network cleanup preserves the result when removal is slow", async t
   assert.equal(removed, true);
 });
 
+function podmanVersionCommand(): childProcess.ChildProcess {
+  const child = new childProcess.ChildProcess();
+  const stdout = new PassThrough();
+  child.stdout = stdout;
+  queueMicrotask(() => {
+    stdout.end("podman version 6.1.0\n");
+    child.emit("close", 0);
+  });
+  return child;
+}
+
 test("Podman removes the execution network even when creation reports failure", async t => {
   const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
+    if (args[0] === "--version") return podmanVersionCommand();
     const child = new EventEmitter();
     queueMicrotask(() => child.emit("close", args[1] === "create" ? 1 : 0));
     return child as childProcess.ChildProcess;
@@ -271,21 +283,23 @@ test("Podman removes the execution network even when creation reports failure", 
   await assert.rejects(execution.result, /Podman command exited unsuccessfully/);
   await execution.terminate();
   const commands = spawn.mock.calls.map(call => call.arguments[1]);
-  const network = commands[0].at(-1);
+  const network = commands[1].at(-1);
   assert.deepEqual(commands, [
+    ["--version"],
     ["network", "create", "--internal", "--disable-dns", network],
-    ["network", "rm", network]
+    ["network", "rm", "--ignore", network]
   ]);
 });
 
 for (const scenario of [
   { name: "existing network", code: 0, fails: false },
-  { name: "already absent network", code: 1, fails: false },
+  { name: "already absent network", code: 0, fails: false },
   { name: "network in use", code: 2, fails: true },
   { name: "removal command failure", code: 125, fails: true }
 ] as const) {
   test(`Podman network cleanup compatibility: ${scenario.name}`, async t => {
     const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
+      if (args[0] === "--version") return podmanVersionCommand();
       const child = new EventEmitter();
       let code: number;
       if (args[0] === "network" && args[1] === "create") {
@@ -312,8 +326,8 @@ for (const scenario of [
       await Promise.all([execution.terminate(), execution.terminate()]);
     }
     const commands = spawn.mock.calls.map(call => call.arguments[1]);
-    const network = commands[0].at(-1);
-    assert.deepEqual(commands.slice(1), [["network", "rm", network]]);
+    const network = commands[1].at(-1);
+    assert.deepEqual(commands.slice(2), [["network", "rm", "--ignore", network]]);
   });
 }
 
@@ -328,6 +342,7 @@ for (const scenario of ["early exit", "spawn error", "missing input", "cancel"] 
       return true;
     });
     const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
+      if (args[0] === "--version") return podmanVersionCommand();
       if (args[0] === "run") {
         queueMicrotask(() => {
           if (scenario === "cancel") controller.abort();
@@ -357,12 +372,12 @@ for (const scenario of ["early exit", "spawn error", "missing input", "cancel"] 
     }
     await Promise.all([execution.terminate(), execution.terminate()]);
     const commands = spawn.mock.calls.map(call => call.arguments[1]);
-    const name = commands[0].at(-1);
+    const name = commands[1].at(-1);
     assert.deepEqual(commands.slice(-2), [
       ["rm", "--force", "--ignore", name],
-      ["network", "rm", name]
+      ["network", "rm", "--ignore", name]
     ]);
-    assert.equal(commands.length, 4);
+    assert.equal(commands.length, 5);
     assert.equal(kill.mock.callCount(), scenario === "missing input" || scenario === "cancel" ? 1 : 0);
   });
 }
@@ -374,6 +389,7 @@ test("Podman removes resources when its run CLI never closes", { timeout: 5000 }
   let started!: () => void;
   const running = new Promise<void>(resolve => { started = resolve; });
   const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
+    if (args[0] === "--version") return podmanVersionCommand();
     if (args[0] === "run") {
       queueMicrotask(started);
       return runner;
@@ -392,10 +408,10 @@ test("Podman removes resources when its run CLI never closes", { timeout: 5000 }
   await running;
   await assert.rejects(execution.terminate(), /sandbox runner did not close/);
   const commands = spawn.mock.calls.map(call => call.arguments[1]);
-  const name = commands[0].at(-1);
+  const name = commands[1].at(-1);
   assert.deepEqual(commands.slice(-2), [
     ["rm", "--force", "--ignore", name],
-    ["network", "rm", name]
+    ["network", "rm", "--ignore", name]
   ]);
   assert.equal(kill.mock.callCount(), 1);
 });
@@ -430,6 +446,7 @@ test("Podman trusts gRPC status after receiving a result", { timeout: 5000 }, as
     ), error => error ? reject(error) : resolve());
   }));
   const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
+    if (args[0] === "--version") return podmanVersionCommand();
     if (args[0] === "run") {
       port = Number(args[args.indexOf("--publish") + 1].split(":")[1]);
       return runner;
@@ -450,7 +467,7 @@ test("Podman trusts gRPC status after receiving a result", { timeout: 5000 }, as
   await execution.terminate();
   assert.equal(result.result, 42);
   assert.equal(result.exitCode, 0);
-  assert.equal(spawn.mock.callCount(), 4);
+  assert.equal(spawn.mock.callCount(), 5);
 });
 
 test("sandbox delegates execution through the selected isolation provider", async () => {

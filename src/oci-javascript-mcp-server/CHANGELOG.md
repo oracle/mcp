@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- Require Podman 6.1.0 or newer for `run_javascript`. Older releases are
+  rejected before the sandbox creates its network or container.
+
 ### Fixed
 
 - Validate Object Storage namespace names before invoking SDK operations so
@@ -12,10 +17,8 @@
   wait for it to close within the remaining grace period, even if signalling
   fails. A CLI still running at the six-second guard can outlive the tool reply.
 
-- Remove the execution network with `podman network rm` so cleanup works on
-  versions that do not support `--ignore`. Exit code 1 means the network is
-  already absent. Other removal errors are reported. Cleanup waits for a pending
-  network create to close before removal and reports failure if the budget expires.
+- Wait for a pending Podman network creation to close before removing the
+  network. Report a cleanup failure if the budget expires.
 
 ## 0.2.0
 

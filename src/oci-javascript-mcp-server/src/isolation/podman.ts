@@ -22,9 +22,59 @@ const PROVIDER_CLEANUP_TIMEOUT_MS = 5000;
 const PODMAN_CLOSE_GRACE_MS = 1000;
 const SAFE_IMAGE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
 
+const VERSION_OUTPUT_LIMIT = 1024;
+const PODMAN_VERSION = /^podman(?:-remote(?:-static-linux_(?:amd64|arm64))?)?(?:\.exe)? version (\d{1,9})\.(\d{1,9})\.\d{1,9}(?:(-dev[\w.-]*|-rc\d+[\w.-]*)|(?:\+[\w.+~-]+|-(?:r?\d)[\w.+~-]*|\.(?:fc|el)\d[\w.+~-]*))?$/;
+
+export class UnsupportedPodmanVersionError extends Error {
+  constructor() {
+    super("Upgrade Podman to version 6.1.0 or newer to run JavaScript.");
+  }
+}
+
+type VersionProbe = {
+  controller: AbortController;
+  waiters: number;
+  result: Promise<void>;
+};
+
 export class PodmanIsolationProvider implements IsolationProvider {
   readonly #cliPath: string;
   readonly #image: string;
+  #versionAccepted = false;
+  #versionProbe?: VersionProbe;
+
+  async #checkVersion(deadlineMs: number, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) throw new Error("sandbox run deadline exceeded");
+    if (this.#versionAccepted) return;
+    if (!this.#versionProbe) {
+      const controller = new AbortController();
+      const probe: VersionProbe = {
+        controller,
+        waiters: 0,
+        result: checkPodmanVersion(this.#cliPath, controller.signal).then(() => {
+          if (!controller.signal.aborted) this.#versionAccepted = true;
+        }).finally(() => {
+          if (this.#versionProbe === probe) this.#versionProbe = undefined;
+        })
+      };
+      this.#versionProbe = probe;
+    }
+    const probe = this.#versionProbe;
+    probe.waiters += 1;
+    try {
+      await withDeadline(probe.result, remainingMs, signal);
+    } finally {
+      probe.waiters -= 1;
+      if (probe.waiters === 0 && this.#versionProbe === probe) {
+        // A caller ending its run may only stop the probe if nobody else needs it.
+        this.#versionProbe = undefined;
+        probe.controller.abort();
+        await probe.result.catch(() => {});
+      }
+    }
+  }
 
   constructor(options: { cliPath?: string; image?: string } = {}) {
     this.#cliPath = options.cliPath ?? "podman";
@@ -41,7 +91,9 @@ export class PodmanIsolationProvider implements IsolationProvider {
     const id = randomUUID();
     const name = `oci-javascript-${id}`;
     const network = `oci-javascript-${id}`;
-    const tls = createTlsBootstrap();
+    const versionCancellation = new AbortController();
+    const versionSignal = AbortSignal.any([options.signal, versionCancellation.signal]);
+    let networkStarted = false;
     let active: IsolationExecution | undefined;
     let child: ChildProcess | undefined;
     let close = Promise.resolve();
@@ -51,6 +103,11 @@ export class PodmanIsolationProvider implements IsolationProvider {
     let stopping = false;
     let startupError: unknown;
     const ready = (async () => {
+      await this.#checkVersion(options.deadlineMs, versionSignal);
+      versionSignal.throwIfAborted();
+      const tls = createTlsBootstrap();
+      if (Date.now() >= options.deadlineMs) throw new Error("sandbox run deadline exceeded");
+      networkStarted = true;
       await runPodman(this.#cliPath, [
         "network", "create", "--internal", "--disable-dns", network
       ]);
@@ -135,8 +192,10 @@ export class PodmanIsolationProvider implements IsolationProvider {
     let cleanup: Promise<void> | undefined;
     const terminate = () => cleanup ??= (async () => {
       stopping = true;
+      versionCancellation.abort();
       const cleanupDeadlineMs = performance.now() + PROVIDER_CLEANUP_TIMEOUT_MS;
       await ready;
+      if (!networkStarted) return;
       if (startupError instanceof PodmanCloseTimeout) {
         // Removing the network before its creator closes could miss a later creation.
         await withDeadline(startupError.closed, cleanupDeadlineMs - performance.now());
@@ -150,19 +209,83 @@ export class PodmanIsolationProvider implements IsolationProvider {
       }
       const errors: unknown[] = [];
       if (child) {
-        await runPodman(this.#cliPath, ["rm", "--force", "--ignore", name], [0], cleanupDeadlineMs)
+        await runPodman(this.#cliPath, ["rm", "--force", "--ignore", name], cleanupDeadlineMs)
           .catch(error => errors.push(error));
         if (!closed) await waitForClose(close, 500);
         if (!closed) errors.push(new Error("sandbox runner did not close"));
       }
-      // network rm exits with 1 when the network is already absent.
-      await runPodman(this.#cliPath, ["network", "rm", network], [0, 1], cleanupDeadlineMs)
+      await runPodman(this.#cliPath, ["network", "rm", "--ignore", network], cleanupDeadlineMs)
         .catch(error => errors.push(error));
       if (errors.length > 0) {
         throw errors[0];
       }
     })();
     return { result, terminate };
+  }
+}
+
+async function checkPodmanVersion(command: string, signal: AbortSignal): Promise<void> {
+  const output = await new Promise<string>((resolve, reject) => {
+    const child = spawn(command, ["--version"], {
+      env: runnerEnvironment(),
+      stdio: ["ignore", "pipe", "ignore"],
+      detached: process.platform !== "win32"
+    });
+    const deadlineMs = performance.now() + PODMAN_COMMAND_TIMEOUT_MS;
+    let output = "";
+    let stopped: Error | undefined;
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve(output);
+    };
+    const stop = (error: Error) => {
+      if (settled || stopped) return;
+      stopped = error;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.unref();
+        finish(error);
+      }, PODMAN_CLOSE_GRACE_MS);
+      try {
+        killChildTree(child);
+      } catch {
+        // A signalling failure does not establish that the CLI has closed.
+      }
+    };
+    const abort = () => stop(new Error("Podman version check cancelled"));
+    let timer = setTimeout(() => stop(new Error("Podman version check timed out")), PODMAN_COMMAND_TIMEOUT_MS);
+    signal.addEventListener("abort", abort, { once: true });
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled || stopped) return;
+      if (output.length + chunk.length > VERSION_OUTPUT_LIMIT) {
+        stop(new Error("Podman version output exceeds the limit"));
+        return;
+      }
+      output += chunk.toString("latin1");
+    });
+    child.stdout?.on("error", () => stop(new Error("Podman version output could not be read")));
+    child.on("error", () => {
+      if (!stopped) stop(new Error("Podman version command failed"));
+    });
+    child.once("close", code => {
+      if (stopped) finish(stopped);
+      else if (performance.now() > deadlineMs) finish(new Error("Podman version check timed out"));
+      else finish(code === 0 ? undefined : new Error("Podman version command exited unsuccessfully"));
+    });
+    if (signal.aborted) abort();
+  });
+  const version = PODMAN_VERSION.exec(output.trim());
+  if (!version) throw new Error("Podman version is invalid");
+  const major = Number(version[1]);
+  const minor = Number(version[2]);
+  if (version[3] || major < 6 || (major === 6 && minor < 1)) {
+    throw new UnsupportedPodmanVersionError();
   }
 }
 
@@ -238,7 +361,6 @@ class PodmanCloseTimeout extends Error {
 function runPodman(
   command: string,
   args: string[],
-  successfulExitCodes: readonly number[] = [0],
   deadlineMs = performance.now() + PODMAN_COMMAND_TIMEOUT_MS
 ): Promise<void> {
   const timeoutMs = Math.min(PODMAN_COMMAND_TIMEOUT_MS, deadlineMs - performance.now());
@@ -268,7 +390,7 @@ function runPodman(
     child.once("close", code => finish(
       timedOut || performance.now() > deadlineMs
         ? new Error("Podman command timed out")
-        : successfulExitCodes.includes(code ?? -1)
+        : code === 0
         ? undefined
         : new Error("Podman command exited unsuccessfully")
     ));

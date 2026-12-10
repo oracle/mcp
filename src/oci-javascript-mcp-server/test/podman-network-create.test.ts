@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { PodmanIsolationProvider } from "../src/isolation/podman.ts";
@@ -25,6 +26,16 @@ function pendingNetwork(t: TestContext, spawnFails = false) {
     return false;
   });
   t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
+    if (args[0] === "--version") {
+      const child = new childProcess.ChildProcess();
+      const stdout = new PassThrough();
+      child.stdout = stdout;
+      queueMicrotask(() => {
+        stdout.end("podman version 6.1.0\n");
+        child.emit("close", 0);
+      });
+      return child;
+    }
     if (args[0] === "network" && args[1] === "create") {
       name = args.at(-1)!;
       queueMicrotask(() => {
@@ -37,12 +48,11 @@ function pendingNetwork(t: TestContext, spawnFails = false) {
       });
       return create;
     }
-    assert.deepEqual(args, ["network", "rm", name]);
+    assert.deepEqual(args, ["network", "rm", "--ignore", name]);
     const remove = new childProcess.ChildProcess();
     queueMicrotask(() => {
-      const code = state.exists ? 0 : 1;
       state.exists = false;
-      remove.emit("close", code);
+      remove.emit("close", 0);
     });
     return remove;
   });
@@ -72,6 +82,7 @@ function pendingNetwork(t: TestContext, spawnFails = false) {
 for (const [label, closeDelay] of [["within", 300], ["after", 1400]] as const) {
   test(`Podman removes a network created ${label} the startup join period`, async t => {
     const network = pendingNetwork(t);
+    await network.advance(0); // Complete the version check and start network creation.
     await network.advance(3000); // Script timeout starts teardown while create is still running.
     await network.advance(2000); // Startup command times out and its signal fails.
     assert.equal(network.state.signalled, true);
@@ -92,6 +103,7 @@ for (const [label, closeDelay] of [["within", 300], ["after", 1400]] as const) {
 
 test("Podman reports cleanup failure when network creation never closes", async t => {
   const network = pendingNetwork(t);
+  await network.advance(0);
   await network.advance(3000);
   await network.advance(2000);
   await network.advance(1000);

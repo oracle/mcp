@@ -6,6 +6,7 @@
 
 import {
   formatPublicOciError,
+  IsolationProviderRequirementError,
   isTimeoutError,
   MAX_CODE_BYTES,
   MAX_HOST_RPC_CALLS,
@@ -87,7 +88,9 @@ export async function runJavaScript(
       ? workerFailure("sandbox execution cancelled")
       : isTimeoutError(error) || Date.now() >= deadlineMs
       ? timeoutResult()
-      : workerFailure("isolation provider failed");
+      : workerFailure(error instanceof IsolationProviderRequirementError
+        ? error.message
+        : "isolation provider failed");
   } finally {
     const completedWithPendingCalls = outcome?.exitCode === 0
       && rpcState.pendingCalls.size > 0;

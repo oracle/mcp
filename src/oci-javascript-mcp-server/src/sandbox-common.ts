@@ -25,6 +25,8 @@ export const MAX_HOST_RPC_REQUEST_BYTES = positiveIntegerEnv(
 
 export class PublicError extends Error {}
 
+export class IsolationProviderRequirementError extends Error {}
+
 export function withDeadline<T>(promise: Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
   if (timeoutMs <= 0) {
     return Promise.reject(new Error("sandbox run deadline exceeded"));

@@ -23,6 +23,7 @@ const PODMAN_CLOSE_GRACE_MS = 1000;
 const SAFE_IMAGE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
 
 const VERSION_OUTPUT_LIMIT = 1024;
+const VERSION_PROBE_FAILURE = "Podman version check exceeded its time limit";
 const PODMAN_VERSION = /^\S+ version (\d{1,9})\.(\d{1,9})\.(\d{1,9})(?!\d)([^\r\n]*)$/;
 
 type VersionProbe = {
@@ -34,22 +35,18 @@ type VersionProbe = {
 export class PodmanIsolationProvider implements IsolationProvider {
   readonly #cliPath: string;
   readonly #image: string;
-  #versionAccepted = false;
   #versionProbe?: VersionProbe;
 
   async #checkVersion(deadlineMs: number, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
     const remainingMs = deadlineMs - Date.now();
     if (remainingMs <= 0) throw new Error("sandbox run deadline exceeded");
-    if (this.#versionAccepted) return;
     if (!this.#versionProbe) {
       const controller = new AbortController();
       const probe: VersionProbe = {
         controller,
         waiters: 0,
-        result: checkPodmanVersion(this.#cliPath, controller.signal).then(() => {
-          if (!controller.signal.aborted) this.#versionAccepted = true;
-        }).finally(() => {
+        result: checkPodmanVersion(this.#cliPath, controller.signal).finally(() => {
           if (this.#versionProbe === probe) this.#versionProbe = undefined;
         })
       };
@@ -255,7 +252,7 @@ async function checkPodmanVersion(command: string, signal: AbortSignal): Promise
       }
     };
     const abort = () => stop(new Error("Podman version check cancelled"));
-    let timer = setTimeout(() => stop(new Error("Podman version check timed out")), PODMAN_COMMAND_TIMEOUT_MS);
+    let timer = setTimeout(() => stop(new Error(VERSION_PROBE_FAILURE)), PODMAN_COMMAND_TIMEOUT_MS);
     signal.addEventListener("abort", abort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => {
       if (settled || stopped) return;
@@ -271,7 +268,7 @@ async function checkPodmanVersion(command: string, signal: AbortSignal): Promise
     });
     child.once("close", code => {
       if (stopped) finish(stopped);
-      else if (performance.now() > deadlineMs) finish(new Error("Podman version check timed out"));
+      else if (performance.now() > deadlineMs) finish(new Error(VERSION_PROBE_FAILURE));
       else finish(code === 0 ? undefined : new Error("Podman version command exited unsuccessfully"));
     });
     if (signal.aborted) abort();

@@ -848,8 +848,29 @@ class TestOCITools:
         assert existing.read_bytes() == b"original contents"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra_options", ["", " --dry-run"], ids=["sync", "dry-run"])
+    @patch("oracle.oci_api_mcp_server.server.subprocess.run")
+    async def test_run_oci_command_rejects_object_sync_delete(
+        self, mock_run, mock_download_process, extra_options
+    ):
+        command = f"os object sync --bucket-name bucket --src-dir example --delete{extra_options}"
+
+        async with Client(mcp) as client:
+            result = (await client.call_tool("run_oci_command", {"command": command})).data
+
+        assert set(result) == {"error"}
+        assert "--delete" in result["error"]
+        mock_run.assert_not_called()
+        mock_download_process[0].assert_not_called()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "operation", ["list", "sync --src-dir example --dry-run --prefix --dest-dir"]
+        "operation",
+        [
+            "list",
+            "sync --src-dir example --dry-run --prefix --dest-dir",
+            "sync --src-dir example --dry-run --prefix --delete",
+        ],
     )
     @patch("oracle.oci_api_mcp_server.server.subprocess.run")
     async def test_run_oci_command_preserves_ordinary_object_storage_command(

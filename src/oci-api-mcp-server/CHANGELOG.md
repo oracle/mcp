@@ -8,7 +8,7 @@
   with direct options. The tool returns up to 1 MiB of UTF-8 text through its
   response and reports an error for oversized downloads or invalid UTF-8.
   Host file destinations, bulk downloads, and sync downloads are unsupported.
-  Upload-only sync requires direct options.
+  Local-to-bucket sync requires direct options and rejects `--delete`.
 - Limit native stdio server support to Linux and macOS for private audit logging.
 
 ### Security

@@ -249,7 +249,7 @@ def _parse_object_storage_options(
     return options, [option.name for option in option_order]
 
 
-def _validate_object_storage_download(
+def _validate_object_storage_transfer(
     command_path: tuple[str, ...], command_tokens: list[str]
 ) -> None:
     if command_path == ("os", "object", "bulk-download"):
@@ -276,6 +276,8 @@ def _validate_object_storage_download(
         raise ValueError("Unable to configure a single-stream Object Storage download.")
     if not is_get and "dest_dir" in options:
         raise ValueError(error_message)
+    if not is_get and options.get("delete"):
+        raise ValueError("Object Storage sync rejects --delete. Remove it to sync files to the bucket.")
 
 
 def _read_object_download_stderr(stream: BinaryIO) -> str:
@@ -478,6 +480,7 @@ def run_oci_command(
     For Object Storage downloads, use os object get with --file - to return up to
     1 MiB of UTF-8 text through the tool response. Supply its options directly.
     Bulk downloads and host file destinations are unsupported.
+    For local-to-bucket sync, use --src-dir and omit --delete.
     """
 
     env_copy = os.environ.copy()
@@ -510,7 +513,7 @@ def run_oci_command(
         # The CLI buffers multipart downloads before writing to stdout.
         command_tokens.insert(positions[-1] + 1, "--no-multipart")
     try:
-        _validate_object_storage_download(command_path, command_tokens)
+        _validate_object_storage_transfer(command_path, command_tokens)
     except ValueError as error:
         _audit_command("run_oci_command", "invalid_command", audit_path)
         return {"error": str(error)}

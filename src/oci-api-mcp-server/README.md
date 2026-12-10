@@ -62,8 +62,8 @@ partial output appear as replacement characters. Host file destinations and
 `--from-json` are unsupported for `os object get`.
 
 The tool rejects `os object bulk-download` and `os object sync --dest-dir` before
-starting the OCI CLI. For upload-only sync, supply `--src-dir` and the other
-options directly without `--from-json`.
+starting the OCI CLI. For local-to-bucket sync, supply `--src-dir` and the other
+options directly. The tool rejects `--delete` and `--from-json` for sync.
 
 ## Audit log
 

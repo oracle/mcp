@@ -4,6 +4,11 @@
 
 ### Breaking Changes
 
+- Object Storage downloads through `run_oci_command` require `os object get --file -`
+  with direct options. The tool returns up to 1 MiB of UTF-8 text through its
+  response and reports an error for oversized downloads or invalid UTF-8.
+  Host file destinations, bulk downloads, and sync downloads are unsupported.
+  Local-to-bucket sync requires direct options and rejects `--delete`.
 - Limit native stdio server support to Linux and macOS for private audit logging.
 
 ### Security
@@ -22,6 +27,8 @@
 
 ### Fixed
 
+- Preserve the OCI CLI exit code and diagnostics when a failed Object Storage
+  download ends partway through a UTF-8 character.
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
 ## 2.3.0

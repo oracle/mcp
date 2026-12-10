@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { credentials } from "@grpc/grpc-js";
 import { generate } from "selfsigned";
-import { MAX_RESULT_BYTES, positiveIntegerEnv, withDeadline } from "../sandbox-common.ts";
+import { IsolationProviderRequirementError, MAX_RESULT_BYTES, positiveIntegerEnv, withDeadline } from "../sandbox-common.ts";
 import type { IsolationExecution, IsolationProvider } from "../types.ts";
 import { startGrpcExecution } from "./grpc-execution.ts";
 
@@ -21,13 +21,7 @@ const PODMAN_CLOSE_GRACE_MS = 1000;
 const SAFE_IMAGE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
 
 const VERSION_OUTPUT_LIMIT = 1024;
-const PODMAN_VERSION = /^podman(?:-remote(?:-static-linux_(?:amd64|arm64))?)?(?:\.exe)? version (\d{1,9})\.(\d{1,9})\.\d{1,9}(?:(-dev[\w.-]*|-rc\d+[\w.-]*)|(?:\+[\w.+~-]+|-(?:r?\d)[\w.+~-]*|\.(?:fc|el)\d[\w.+~-]*))?$/;
-
-export class UnsupportedPodmanVersionError extends Error {
-  constructor() {
-    super("Upgrade Podman to version 6.1.0 or newer to run JavaScript.");
-  }
-}
+const PODMAN_VERSION = /^\S+ version (\d{1,9})\.(\d{1,9})\.(\d{1,9})(?!\d)([^\r\n]*)$/;
 
 type VersionProbe = {
   controller: AbortController;
@@ -275,8 +269,11 @@ async function checkPodmanVersion(command: string, signal: AbortSignal): Promise
   if (!version) throw new Error("Podman version is invalid");
   const major = Number(version[1]);
   const minor = Number(version[2]);
-  if (version[3] || major < 6 || (major === 6 && minor < 1)) {
-    throw new UnsupportedPodmanVersionError();
+  const patch = Number(version[3]);
+  const minimumPrerelease = major === 6 && minor === 1 && patch === 0
+    && /^-(?:dev|rc)(?:$|[.+-]|\d)/.test(version[4]);
+  if (major < 6 || (major === 6 && minor < 1) || minimumPrerelease) {
+    throw new IsolationProviderRequirementError("Upgrade Podman to version 6.1.0 or newer to run JavaScript.");
   }
 }
 
@@ -340,11 +337,7 @@ function createTlsBootstrap() {
   };
 }
 
-function runPodman(
-  command: string,
-  args: string[],
-  successfulExitCodes: readonly number[] = [0]
-): Promise<void> {
+function runPodman(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const child = spawn(command, args, { env: runnerEnvironment(), stdio: "ignore" });
@@ -358,9 +351,7 @@ function runPodman(
     };
     child.once("error", () => finish(new Error("Podman command failed")));
     child.once("close", code => finish(
-      code === 0
-        ? undefined
-        : new Error("Podman command exited unsuccessfully")
+      code === 0 ? undefined : new Error("Podman command exited unsuccessfully")
     ));
     const timeout = setTimeout(() => {
       child.kill("SIGKILL");

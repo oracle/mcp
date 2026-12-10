@@ -18,10 +18,19 @@ const upgrade = "Upgrade Podman to version 6.1.0 or newer to run JavaScript.";
 
 type VersionProcess = childProcess.ChildProcess & { stdout: PassThrough };
 
-function mockPodman(t: TestContext, version: (child: VersionProcess) => void) {
+function mockPodman(
+  t: TestContext,
+  version: (child: VersionProcess) => void,
+  onKill?: (child: childProcess.ChildProcess) => boolean
+) {
   const commands: string[][] = [];
+  const signals: Array<NodeJS.Signals | number | undefined> = [];
   t.mock.method(childProcess, "spawn", (_command: string, args: string[], options: childProcess.SpawnOptions) => {
     const child = new childProcess.ChildProcess();
+    t.mock.method(child, "kill", (signal?: NodeJS.Signals | number) => {
+      signals.push(signal);
+      return onKill?.(child) ?? false;
+    });
     commands.push(args);
     if (args[0] === "--version") {
       assert.deepEqual(options.stdio, ["ignore", "pipe", "ignore"]);
@@ -37,7 +46,7 @@ function mockPodman(t: TestContext, version: (child: VersionProcess) => void) {
   const isolationProvider = new PodmanIsolationProvider();
   const run = (options: { signal?: AbortSignal; timeoutSeconds?: number } = {}) =>
     runJavaScript("42", { ...options, isolationProvider, hostRpc: async () => assert.fail("unexpected OCI call") });
-  return { commands, run };
+  return { commands, run, signals };
 }
 
 function finishVersion(child: VersionProcess, output: string, code = 0): void {
@@ -45,7 +54,7 @@ function finishVersion(child: VersionProcess, output: string, code = 0): void {
   child.emit("close", code);
 }
 
-for (const version of ["5.7.0", "5.8.11", "6.0.9", "6.1.0-dev", "6.1.0-rc1"]) {
+for (const version of ["5.7.0", "5.8.11", "6.0.9", "6.1.0-dev", "6.1.0-rc1", "6.1.0-rc", "6.1.0-rc.1"]) {
   test("Podman rejects " + version + " before creating sandbox resources", async t => {
     const { commands, run } = mockPodman(t, child =>
       queueMicrotask(() => finishVersion(child, "podman version " + version + "\n")));
@@ -60,7 +69,9 @@ for (const version of ["5.7.0", "5.8.11", "6.0.9", "6.1.0-dev", "6.1.0-rc1"]) {
 
 for (const [version, command = "podman"] of [
   ["6.1.0"], ["6.2.1"], ["6.10.0"], ["7.0.0"], ["6.1.0-2.fc44"], ["6.1.0+build.2"],
-  ["6.1.0", "podman-remote-static-linux_amd64"]
+  ["6.1.0", "podman-remote-static-linux_amd64"], ["6.1.0", "podman6"],
+  ["6.1.0", "podman-remote-static-darwin_arm64"], ["6.2.0-rc1"], ["6.3.0-dev"], ["6.1.0-rhel"],
+  ["6.1.1-dev"]
 ]) {
   test("Podman accepts " + command + " version " + version + " before creating the network", async t => {
     const { commands, run } = mockPodman(t, child =>
@@ -78,27 +89,30 @@ for (const [version, command = "podman"] of [
 for (const [label, output, code] of [
   ["empty output", "", 0],
   ["malformed output", "unexpected podman version 6.1.0 diagnostic", 0],
+  ["incomplete version", "podman version 6.1", 0],
   ["multiple lines", "podman version 6.1.0\nunexpected diagnostic", 0],
   ["oversize output", "podman version 6.1.0+" + "x".repeat(8192), 0],
   ["nonzero exit", "podman version 6.1.0", 125]
 ] as const) {
   test("Podman rejects version command with " + label, async t => {
-    const { commands, run } = mockPodman(t, child =>
+    const { commands, run, signals } = mockPodman(t, child =>
       queueMicrotask(() => finishVersion(child, output, code)));
     const result = await run();
     assert.equal(result.error?.message, "isolation provider failed");
     assert.equal(result.stderr, "");
     assert.deepEqual(commands, [["--version"]]);
+    assert.deepEqual(signals, label === "oversize output" ? ["SIGKILL"] : []);
   });
 }
 
 test("Podman preserves a generic error when the version CLI cannot spawn", async t => {
-  const { commands, run } = mockPodman(t, child => queueMicrotask(() => {
+  const { commands, run, signals } = mockPodman(t, child => queueMicrotask(() => {
     child.emit("error", new Error("private executable path"));
     child.emit("close", -1);
   }));
   assert.equal((await run()).error?.message, "isolation provider failed");
   assert.deepEqual(commands, [["--version"]]);
+  assert.deepEqual(signals, ["SIGKILL"]);
 });
 
 test("Podman rejects a version returned after the monotonic probe deadline", async t => {
@@ -158,18 +172,14 @@ for (const mode of ["deadline", "probe timeout", "cancellation", "failed signal"
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
     t.mock.method(performance, "now", () => Date.now());
     const controller = new AbortController();
-    let signalled = false;
     let closed = false;
-    const { commands, run } = mockPodman(t, child => {
-      t.mock.method(child, "kill", () => {
-        signalled = true;
-        if (mode === "failed signal" || mode === "never closes") {
-          child.emit("error", new Error("private signal error"));
-          if (mode === "never closes") return false;
-        }
-        setTimeout(() => { closed = true; child.emit("close", null, "SIGKILL"); }, 50);
-        return mode !== "failed signal";
-      });
+    const { commands, run, signals } = mockPodman(t, () => {}, child => {
+      if (mode === "failed signal" || mode === "never closes") {
+        child.emit("error", new Error("private signal error"));
+        if (mode === "never closes") return false;
+      }
+      setTimeout(() => { closed = true; child.emit("close", null, "SIGKILL"); }, 50);
+      return mode !== "failed signal";
     });
     let completed = false;
     const result = run({ signal: controller.signal, timeoutSeconds: mode === "deadline" ? 1 : 30 })
@@ -178,7 +188,7 @@ for (const mode of ["deadline", "probe timeout", "cancellation", "failed signal"
     else if (mode === "probe timeout") t.mock.timers.tick(5000);
     else controller.abort();
     await setImmediate();
-    assert.equal(signalled, true);
+    assert.deepEqual(signals, ["SIGKILL"]);
     assert.equal(completed, false, "wait for close or the end of the join period");
     t.mock.timers.tick(mode === "never closes" ? 1000 : 50);
     const outcome = await result;

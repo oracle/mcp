@@ -18,16 +18,16 @@ function pendingNetwork(t: TestContext, spawnFails = false) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   t.mock.method(performance, "now", () => Date.now());
   const create = new childProcess.ChildProcess();
-  const state = { exists: false, closed: false, signalled: false };
+  const state = { exists: false, closed: false };
   let name: string;
-  t.mock.method(create, "kill", () => {
-    state.signalled = true;
+  const killCreate = t.mock.method(create, "kill", () => {
     create.emit("error", new Error("signal failed"));
     return false;
   });
   t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
     if (args[0] === "--version") {
       const child = new childProcess.ChildProcess();
+      t.mock.method(child, "kill", () => false);
       const stdout = new PassThrough();
       child.stdout = stdout;
       queueMicrotask(() => {
@@ -50,6 +50,7 @@ function pendingNetwork(t: TestContext, spawnFails = false) {
     }
     assert.deepEqual(args, ["network", "rm", "--ignore", name]);
     const remove = new childProcess.ChildProcess();
+    t.mock.method(remove, "kill", () => false);
     queueMicrotask(() => {
       state.exists = false;
       remove.emit("close", 0);
@@ -65,6 +66,7 @@ function pendingNetwork(t: TestContext, spawnFails = false) {
   }).then(result => { reply = { result, createClosed: state.closed, networkExists: state.exists }; });
   return {
     state,
+    killCreate,
     reply: () => reply,
     execution,
     async advance(ms: number) {
@@ -85,7 +87,7 @@ for (const [label, closeDelay] of [["within", 300], ["after", 1400]] as const) {
     await network.advance(0); // Complete the version check and start network creation.
     await network.advance(3000); // Script timeout starts teardown while create is still running.
     await network.advance(2000); // Startup command times out and its signal fails.
-    assert.equal(network.state.signalled, true);
+    assert.equal(network.killCreate.mock.callCount(), 1);
     if (closeDelay > 1000) await network.advance(1000); // Let the startup join expire.
     await network.advance(closeDelay > 1000 ? closeDelay - 1000 : closeDelay);
     network.closeCreate();
@@ -108,7 +110,7 @@ test("Podman reports cleanup failure when network creation never closes", async 
   await network.advance(2000);
   await network.advance(1000);
   await network.advance(3000); // Six-second outer guard measured from the script timeout.
-  assert.equal(network.state.signalled, true);
+  assert.equal(network.killCreate.mock.callCount(), 1);
   assert.equal(network.reply()?.result.error?.message, "isolation provider cleanup failed");
 });
 
@@ -116,6 +118,6 @@ test("Podman reports startup failure when network creation cannot spawn", async 
   const network = pendingNetwork(t, true);
   await network.advance(0);
   assert.equal(network.reply()?.result.error?.message, "isolation provider failed");
-  assert.equal(network.state.signalled, false);
+  assert.equal(network.killCreate.mock.callCount(), 0);
   assert.equal(network.state.exists, false);
 });

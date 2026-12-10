@@ -4,9 +4,9 @@
  * https://oss.oracle.com/licenses/upl.
  */
 
-import { UnsupportedPodmanVersionError } from "./isolation/podman.ts";
 import {
   formatPublicOciError,
+  IsolationProviderRequirementError,
   isTimeoutError,
   MAX_CODE_BYTES,
   MAX_HOST_RPC_CALLS,
@@ -88,7 +88,7 @@ export async function runJavaScript(
       ? workerFailure("sandbox execution cancelled")
       : isTimeoutError(error) || Date.now() >= deadlineMs
       ? timeoutResult()
-      : workerFailure(error instanceof UnsupportedPodmanVersionError
+      : workerFailure(error instanceof IsolationProviderRequirementError
         ? error.message
         : "isolation provider failed");
   } finally {

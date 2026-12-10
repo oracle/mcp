@@ -12,7 +12,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Server, ServerCredentials } from "@grpc/grpc-js";
 import { PodmanIsolationProvider } from "../src/isolation/podman.ts";
@@ -270,7 +270,7 @@ test("Podman cleanup waits for close after a signal error", async t => {
   const spawn = childProcess.spawn;
   const schedule = globalThis.setTimeout;
   let startingRemoval = false;
-  let sawSignalError = false;
+  let signalAttempts = 0;
   let closed = false;
   t.mock.method(globalThis, "setTimeout", ((callback: () => void, delay?: number, ...args: unknown[]) => {
     if (startingRemoval) {
@@ -284,17 +284,20 @@ test("Podman cleanup waits for close after a signal error", async t => {
     const child = new childProcess.ChildProcess();
     startingRemoval = true;
     const signalFails = () => {
-      sawSignalError = true;
+      signalAttempts += 1;
       child.emit("error", new Error("signal failed"));
       schedule(() => { closed = true; child.emit("close", 1); }, 30);
       return false;
     };
     Object.defineProperty(child, "pid", { value: 12345 });
     if (process.platform === "win32") t.mock.method(child, "kill", signalFails);
-    else t.mock.method(process, "kill", (pid: number) => {
-      assert.equal(pid, -12345);
-      return signalFails();
-    });
+    else {
+      t.mock.method(child, "kill", () => false);
+      t.mock.method(process, "kill", (pid: number) => {
+        assert.equal(pid, -12345);
+        return signalFails();
+      });
+    }
     queueMicrotask(() => child.emit("spawn"));
     return child;
   });
@@ -303,7 +306,7 @@ test("Podman cleanup waits for close after a signal error", async t => {
 
   const result = await runJavaScript("42", { hostRpc: async () => null });
   assert.equal(result.error?.message, "isolation provider cleanup failed");
-  assert.equal(sawSignalError, true);
+  assert.equal(signalAttempts, 1);
   assert.equal(closed, true, "command must close before the tool returns");
 });
 
@@ -321,6 +324,7 @@ test("Podman network cleanup preserves the result when removal is slow", async t
   t.mock.method(childProcess, "spawn", (command: string, args: string[], options: childProcess.SpawnOptions) => {
     if (args[0] === "network" && (args[1] === "exists" || args[1] === "rm")) {
       const child = new childProcess.ChildProcess();
+      t.mock.method(child, "kill", () => false);
       setTimeout(() => {
         if (args[1] === "rm") removed = true;
         child.emit("close", 0);
@@ -338,8 +342,9 @@ test("Podman network cleanup preserves the result when removal is slow", async t
   assert.equal(removed, true);
 });
 
-function podmanVersionCommand(): childProcess.ChildProcess {
+function podmanVersionCommand(t: TestContext): childProcess.ChildProcess {
   const child = new childProcess.ChildProcess();
+  t.mock.method(child, "kill", () => false);
   const stdout = new PassThrough();
   child.stdout = stdout;
   queueMicrotask(() => {
@@ -351,7 +356,7 @@ function podmanVersionCommand(): childProcess.ChildProcess {
 
 test("Podman removes the execution network even when creation reports failure", async t => {
   const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
-    if (args[0] === "--version") return podmanVersionCommand();
+    if (args[0] === "--version") return podmanVersionCommand(t);
     const child = new EventEmitter();
     queueMicrotask(() => child.emit("close", args[1] === "create" ? 1 : 0));
     return child as childProcess.ChildProcess;
@@ -379,13 +384,12 @@ test("Podman removes the execution network even when creation reports failure", 
 
 for (const scenario of [
   { name: "existing network", code: 0, fails: false },
-  { name: "already absent network", code: 0, fails: false },
   { name: "network in use", code: 2, fails: true },
   { name: "removal command failure", code: 125, fails: true }
 ] as const) {
-  test(`Podman network cleanup compatibility: ${scenario.name}`, async t => {
+  test(`Podman network cleanup: ${scenario.name}`, async t => {
     const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
-      if (args[0] === "--version") return podmanVersionCommand();
+      if (args[0] === "--version") return podmanVersionCommand(t);
       const child = new EventEmitter();
       let code: number;
       if (args[0] === "network" && args[1] === "create") {
@@ -422,7 +426,7 @@ test("Podman cleanup deadline prevents later commands after its budget", async t
   t.mock.method(performance, "now", () => now);
   let removeCalls = 0;
   t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
-    if (args[0] === "--version") return podmanVersionCommand();
+    if (args[0] === "--version") return podmanVersionCommand(t);
     const child = new EventEmitter();
     queueMicrotask(() => {
       if (args[1] === "create") child.emit("close", 1);
@@ -454,19 +458,22 @@ test("Podman cleanup deadline waits for killed command close", async t => {
   ) as typeof setTimeout;
   t.mock.method(globalThis, "setTimeout", shortTimeout);
   let closed = false;
-  let killed = false;
+  let signalAttempts = 0;
   t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
-    if (args[0] === "--version") return podmanVersionCommand();
+    if (args[0] === "--version") return podmanVersionCommand(t);
     const child = new childProcess.ChildProcess();
-    if (args[1] === "create") queueMicrotask(() => child.emit("close", 1));
-    else {
+    if (args[1] === "create") {
+      t.mock.method(child, "kill", () => false);
+      queueMicrotask(() => child.emit("close", 1));
+    } else {
       const close = () => {
-        killed = true;
+        signalAttempts += 1;
         realSetTimeout(() => { closed = true; child.emit("close", null, "SIGKILL"); }, 20);
         return true;
       };
       if (process.platform === "win32") t.mock.method(child, "kill", close);
       else {
+        t.mock.method(child, "kill", () => false);
         Object.defineProperty(child, "pid", { value: 12345, configurable: true });
         t.mock.method(process, "kill", (pid: number, signal?: number | NodeJS.Signals) => {
           assert.equal(pid, -12345);
@@ -486,7 +493,7 @@ test("Podman cleanup deadline waits for killed command close", async t => {
   });
   await assert.rejects(execution.result, /Podman command exited unsuccessfully/);
   await assert.rejects(execution.terminate(), /Podman.*(?:timed out|deadline exceeded)/);
-  assert.equal(killed, true);
+  assert.equal(signalAttempts, 1);
   assert.equal(closed, true);
 });
 
@@ -501,7 +508,7 @@ for (const scenario of ["early exit", "spawn error", "missing input", "cancel"] 
       return true;
     });
     const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
-      if (args[0] === "--version") return podmanVersionCommand();
+      if (args[0] === "--version") return podmanVersionCommand(t);
       if (args[0] === "run") {
         queueMicrotask(() => {
           if (scenario === "cancel") controller.abort();
@@ -548,7 +555,7 @@ test("Podman removes resources when its run CLI never closes", { timeout: 5000 }
   let started!: () => void;
   const running = new Promise<void>(resolve => { started = resolve; });
   const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
-    if (args[0] === "--version") return podmanVersionCommand();
+    if (args[0] === "--version") return podmanVersionCommand(t);
     if (args[0] === "run") {
       queueMicrotask(started);
       return runner;
@@ -577,6 +584,7 @@ test("Podman removes resources when its run CLI never closes", { timeout: 5000 }
 
 test("Podman trusts gRPC status after receiving a result", { timeout: 5000 }, async t => {
   const runner = new childProcess.ChildProcess();
+  t.mock.method(runner, "kill", () => false);
   runner.stdin = new PassThrough();
   const server = new Server();
   const handlers: RunnerServer = { session(call) {
@@ -605,7 +613,7 @@ test("Podman trusts gRPC status after receiving a result", { timeout: 5000 }, as
     ), error => error ? reject(error) : resolve());
   }));
   const spawn = t.mock.method(childProcess, "spawn", (_command: string, args: string[]) => {
-    if (args[0] === "--version") return podmanVersionCommand();
+    if (args[0] === "--version") return podmanVersionCommand(t);
     if (args[0] === "run") {
       port = Number(args[args.indexOf("--publish") + 1].split(":")[1]);
       return runner;

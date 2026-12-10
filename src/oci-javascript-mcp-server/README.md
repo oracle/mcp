@@ -19,7 +19,7 @@ external SDK definitions differ from the installed version.
 
 ## Quick start
 
-Requires Node.js 26 or newer, a stable release of rootless Podman 6.1.0 or newer,
+Requires Node.js 26 or newer, rootless Podman 6.1.0 or newer,
 and an OCI SDK configuration. A native build toolchain is also needed when
 installing `isolated-vm` on the host.
 

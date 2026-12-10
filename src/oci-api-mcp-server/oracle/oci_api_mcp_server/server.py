@@ -195,11 +195,16 @@ def _parse_oci_help_command(command: str) -> list[str]:
     return command_tokens
 
 
-def _instance_list_display_name_value_indexes(command_tokens: list[str], start: int) -> set[int]:
-    """Locate display-name values consumed by the scoped instance list subcommand."""
+def _instance_list_scoped_value_indexes(command_tokens: list[str], start: int) -> set[int]:
+    """Locate display-name values and attached compartment values in a scoped instance list."""
     arguments = iter(enumerate(command_tokens[start:], start))
     value_indexes = set()
-    for _, token in arguments:
+    for index, token in arguments:
+        # Click consumes the remainder of an attached -c token as the compartment value.
+        if token.startswith("-c") and token != "-c":
+            value_indexes.add(index)
+            continue
+
         option, equals, _ = token.partition("=")
         if option in _INSTANCE_LIST_OPTIONS_WITH_VALUES:
             if not equals:
@@ -226,7 +231,7 @@ def _parse_oci_command(command: str) -> list[str]:
     expecting_value = False
     parsing_global_options = True
     command_path = []
-    display_name_value_indexes: set[int] = set()
+    scoped_value_indexes: set[int] = set()
     for index, token in enumerate(command_tokens):
         option, equals, _ = token.partition("=")
         if option in _SERVER_MANAGED_OCI_OPTIONS:
@@ -238,7 +243,7 @@ def _parse_oci_command(command: str) -> list[str]:
             continue
 
         is_short_option = token.startswith("-") and not token.startswith("--")
-        if is_short_option and "d" in token[1:] and index not in display_name_value_indexes:
+        if is_short_option and "d" in token[1:] and index not in scoped_value_indexes:
             raise ValueError(_OCI_COMMAND_ERROR)
 
         if not parsing_global_options:
@@ -246,7 +251,7 @@ def _parse_oci_command(command: str) -> list[str]:
         if token == "--":
             parsing_global_options = False
             if command_path == ["compute", "instance", "list"]:
-                display_name_value_indexes = _instance_list_display_name_value_indexes(command_tokens, index + 1)
+                scoped_value_indexes = _instance_list_scoped_value_indexes(command_tokens, index + 1)
         elif option in Denylist._global_options_with_values:
             expecting_value = not equals
         elif token not in Denylist._global_flags_without_values:

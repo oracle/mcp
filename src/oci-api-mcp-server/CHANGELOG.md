@@ -24,7 +24,8 @@
 ### Fixed
 
 - Accept dash-prefixed display names after the global option separator in
-  `compute instance list`, including when using the `-c` compartment shortcut.
+  `compute instance list`, including separate and attached values for the
+  `-c` compartment shortcut.
 - Start the OCI API container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
 ## 2.3.0

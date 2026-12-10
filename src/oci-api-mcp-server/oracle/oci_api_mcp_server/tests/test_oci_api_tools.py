@@ -591,6 +591,12 @@ class TestOCITools:
                 "compute instance list -- -c ocid1.compartment.oc1..example "
                 "--display-name -daily --region=us-phoenix-1"
             ),
+            "compute instance list -cocid1.compartment.oc1..example -- --display-name -daily",
+            "compute instance list -- -cocid1.compartment.oc1..example --display-name -daily -d",
+            (
+                "compute instance list -- -cocid1.compartment.oc1..example "
+                "--display-name -daily --region=us-phoenix-1"
+            ),
             "compute instance list -- --page --display-name -d",
             "compute instance list -- -- --display-name -daily",
             "compute instance list --opc-request-id -- --display-name -daily",
@@ -623,6 +629,7 @@ class TestOCITools:
             ["--display-name=-daily"],
             ["--", "--display-name", "-daily"],
             ["--", "-c", "ocid1.compartment.oc1..example", "--display-name", "-daily"],
+            ["--", "-cocid1.compartment.oc1..example", "--display-name", "-daily"],
             [
                 "--output",
                 "json",

@@ -19,7 +19,7 @@ from click.testing import CliRunner
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from oci.config import DEFAULT_LOCATION
-from oci_cli import cli_root, cli_util, dynamic_loader
+from oci_cli import cli_root, cli_util, dynamic_loader, final_command_processor
 from oci_cli.cli_root import cli as oci_cli
 import oracle.oci_api_mcp_server.server as server
 from oracle.oci_api_mcp_server import __project__
@@ -586,6 +586,11 @@ class TestOCITools:
             "compute instance list -- --display-name -daily -d",
             "compute instance list -- --display-name -daily --debug",
             "compute instance list -- --display-name -daily --region us-phoenix-1",
+            "compute instance list -- -c ocid1.compartment.oc1..example --display-name -daily -d",
+            (
+                "compute instance list -- -c ocid1.compartment.oc1..example "
+                "--display-name -daily --region=us-phoenix-1"
+            ),
             "compute instance list -- --page --display-name -d",
             "compute instance list -- -- --display-name -daily",
             "compute instance list --opc-request-id -- --display-name -daily",
@@ -617,6 +622,7 @@ class TestOCITools:
             ["--opc-request-id=-demo"],
             ["--display-name=-daily"],
             ["--", "--display-name", "-daily"],
+            ["--", "-c", "ocid1.compartment.oc1..example", "--display-name", "-daily"],
             [
                 "--output",
                 "json",
@@ -990,10 +996,17 @@ class TestOCITools:
         assert Denylist._global_flags_without_values == cli_flags
         assert Denylist._global_options_with_values == cli_options_with_values
 
-    def test_instance_list_option_grammar_matches_pinned_cli(self):
+    def test_instance_list_option_grammar_matches_pinned_cli(self, monkeypatch):
         dynamic_loader.load_service("compute")
         compute = oci_cli.commands["compute"]
         instance_list = compute.commands["instance"].commands["list"]
+
+        # Apply the CLI's startup shortcuts to the lazily loaded command.
+        for param in instance_list.params:
+            monkeypatch.setattr(param, "opts", param.opts.copy())
+        with patch.object(cli_util, "collect_commands", return_value=[instance_list]):
+            final_command_processor.add_shortcuts()
+
         flags = {option for param in instance_list.params if param.is_flag for option in param.opts}
         value_options = [param for param in instance_list.params if not param.is_flag]
 

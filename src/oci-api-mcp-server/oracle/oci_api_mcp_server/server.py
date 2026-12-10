@@ -77,6 +77,7 @@ _INSTANCE_LIST_OPTIONS_WITH_VALUES = frozenset(
         "--availability-domain",
         "--capacity-reservation-id",
         "--compartment-id",
+        "-c",
         "--compute-cluster-id",
         "--display-name",
         "--from-json",

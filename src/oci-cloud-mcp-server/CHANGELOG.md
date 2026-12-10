@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## 2.4.1
-
 ### Fixed
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.

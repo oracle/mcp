@@ -115,13 +115,12 @@ class TestResourceSearchTools:
                 await client.call_tool("get_problem_details", {"problem_id": "ocid.resource1"})
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_cloud_guard_mcp_server.server.get_cloud_guard_client")
-    async def test_update_problem_status(self, mock_get_client):
+    @pytest.mark.parametrize("status", ["OPEN", "DISMISSED", "DELETED"])
+    async def test_update_problem_status(self, mock_write_client_factory, write_enabled_server, status):
         problem_id = "ocid.resource1"
-        status = "OPEN"
         comment = "this is updated with ai"
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
 
         mock_update_problem_status_response = create_autospec(oci.response.Response)
         mock_update_problem_status_response.data = oci.cloud_guard.models.Problem(
@@ -134,7 +133,7 @@ class TestResourceSearchTools:
         )
         mock_client.update_problem_status.return_value = mock_update_problem_status_response
 
-        async with Client(server.mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             result = (
                 await client.call_tool(
                     "update_problem_status",
@@ -146,6 +145,13 @@ class TestResourceSearchTools:
             assert result["id"] == problem_id
             assert result["lifecycle_detail"] == status
             assert result["comment"] == comment
+
+        mock_client.update_problem_status.assert_called_once_with(
+            problem_id=problem_id,
+            update_problem_status_details=oci.cloud_guard.models.UpdateProblemStatusDetails(
+                status=status, comment=comment
+            ),
+        )
 
 
 class TestServer:

@@ -10,8 +10,10 @@ from typing import Annotated
 
 import oci
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.oci import OCIProvider
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.tools import tool
 from fastmcp.utilities.auth import parse_scopes
 from oracle.oci_networking_mcp_server.models import (
     NetworkSecurityGroup,
@@ -32,6 +34,28 @@ from pydantic import Field
 from . import __project__, __version__
 
 logger = Logger(__name__, level="INFO")
+
+_RESTRICTED_WRITES_ENABLED = os.getenv("ORACLE_MCP_ENABLE_RESTRICTED_WRITES") == "true"
+
+_READ_TOOL_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": True,
+}
+
+_ADDITIVE_WRITE_ANNOTATIONS = {
+    **_READ_TOOL_ANNOTATIONS,
+    "readOnlyHint": False,
+    "idempotentHint": False,
+}
+
+_DESTRUCTIVE_WRITE_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 
 mcp = FastMCP(name=__project__)
 
@@ -97,7 +121,7 @@ def get_networking_client():
     return oci.core.VirtualNetworkClient(config, **_get_oci_client_kwargs(signer))
 
 
-@mcp.tool(description="Lists the VCNs in the specified compartment.")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Lists the VCNs in the specified compartment.")
 def list_vcns(compartment_id: str) -> list[Vcn]:
     vcns: list[Vcn] = []
 
@@ -126,7 +150,7 @@ def list_vcns(compartment_id: str) -> list[Vcn]:
         raise
 
 
-@mcp.tool(description="Gets the specified VCN's information.")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Gets the specified VCN's information.")
 def get_vcn(vcn_id: str) -> Vcn:
     try:
         client = get_networking_client()
@@ -141,8 +165,11 @@ def get_vcn(vcn_id: str) -> Vcn:
         raise
 
 
-@mcp.tool(description="Deletes the specified VCN.")
+@tool(annotations=_DESTRUCTIVE_WRITE_ANNOTATIONS, description="Deletes the specified VCN.")
 def delete_vcn(vcn_id: str) -> Response:
+    if not _RESTRICTED_WRITES_ENABLED:
+        raise ToolError("Restricted writes require ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true.")
+
     try:
         client = get_networking_client()
 
@@ -155,7 +182,11 @@ def delete_vcn(vcn_id: str) -> Response:
         raise
 
 
-@mcp.tool(description="Creates a new VCN.")
+if _RESTRICTED_WRITES_ENABLED:
+    mcp.add_tool(delete_vcn)
+
+
+@mcp.tool(annotations=_ADDITIVE_WRITE_ANNOTATIONS, description="Creates a new VCN.")
 def create_vcn(compartment_id: str, cidr_block: str, display_name: str) -> Vcn:
     try:
         client = get_networking_client()
@@ -177,6 +208,7 @@ def create_vcn(compartment_id: str, cidr_block: str, display_name: str) -> Vcn:
 
 
 @mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
     description="Lists the subnets in the specified compartment. Optionally filter by VCN."
 )
 def list_subnets(compartment_id: str, vcn_id: str | None = None) -> list[Subnet]:
@@ -207,7 +239,7 @@ def list_subnets(compartment_id: str, vcn_id: str | None = None) -> list[Subnet]
         raise
 
 
-@mcp.tool(description="Gets the specified subnet's information.")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Gets the specified subnet's information.")
 def get_subnet(subnet_id: str) -> Subnet:
     try:
         client = get_networking_client()
@@ -222,7 +254,7 @@ def get_subnet(subnet_id: str) -> Subnet:
         raise
 
 
-@mcp.tool(description="Creates a new subnet.")
+@mcp.tool(annotations=_ADDITIVE_WRITE_ANNOTATIONS, description="Creates a new subnet.")
 def create_subnet(
     vcn_id: str, compartment_id: str, cidr_block: str, display_name: str
 ) -> Subnet:
@@ -247,6 +279,7 @@ def create_subnet(
 
 
 @mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
     name="list_security_lists",
     description="Lists the security lists in the specified VCN and compartment. "
     "If the VCN ID is not provided, then the list includes the security lists from all "
@@ -285,7 +318,11 @@ def list_security_lists(
         raise
 
 
-@mcp.tool(name="get_security_list", description="Gets the security list's information.")
+@mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
+    name="get_security_list",
+    description="Gets the security list's information.",
+)
 def get_security_list(security_list_id: Annotated[str, "security list id"]):
     try:
         client = get_networking_client()
@@ -301,6 +338,7 @@ def get_security_list(security_list_id: Annotated[str, "security list id"]):
 
 
 @mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
     description="Lists the network security groups in the specified compartment. "
     "Optionally filter by vcn_id or vlan_id.",
 )
@@ -342,6 +380,7 @@ def list_network_security_groups(
 
 
 @mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
     description="Gets the specified network security group's information.",
 )
 def get_network_security_group(
@@ -360,7 +399,7 @@ def get_network_security_group(
         raise
 
 
-@mcp.tool(description="Get Vnic with a given OCID")
+@mcp.tool(annotations=_READ_TOOL_ANNOTATIONS, description="Get Vnic with a given OCID")
 def get_vnic(vnic_id: str = Field(..., description="The OCID of the vnic")) -> Vnic:
     try:
         client = get_networking_client()

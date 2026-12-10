@@ -27,8 +27,7 @@ from oracle.oci_compute_instance_agent_mcp_server.server import mcp
 class TestComputeInstanceAgent:
     @pytest.mark.asyncio
     @patch("oci.wait_until")
-    @patch("oracle.oci_compute_instance_agent_mcp_server.server.get_compute_instance_agent_client")
-    async def test_run_instance_agent_command(self, mock_get_client, mock_wait_until):
+    async def test_run_instance_agent_command(self, mock_wait_until, mock_write_client_factory, write_enabled_server):
         compartment_id = "test_compartment"
         instance_id = "test_instance"
         display_name = "test_command"
@@ -36,7 +35,7 @@ class TestComputeInstanceAgent:
         execution_time_out_in_seconds = 30
 
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
         mock_create_response = create_autospec(oci.response.Response)
         mock_create_response.data = InstanceAgentCommand(
             id="command1",
@@ -77,7 +76,7 @@ class TestComputeInstanceAgent:
 
         mock_wait_until.return_value = mock_execution_response
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             result = (
                 await client.call_tool(
                     "run_instance_agent_command",
@@ -100,6 +99,8 @@ class TestComputeInstanceAgent:
         args, kwargs = mock_wait_until.call_args
         assert kwargs["property"] == "lifecycle_state"
         assert kwargs["state"] == InstanceAgentCommandExecution.LIFECYCLE_STATE_SUCCEEDED
+
+        mock_client.create_instance_agent_command.assert_called_once()
 
     @pytest.mark.asyncio
     @patch("oracle.oci_compute_instance_agent_mcp_server.server.get_compute_instance_agent_client")
@@ -352,13 +353,12 @@ class TestComputeInstanceAgent:
         assert calls[1].kwargs["limit"] is None
 
     @pytest.mark.asyncio
-    @patch("oracle.oci_compute_instance_agent_mcp_server.server.get_compute_instance_agent_client")
-    async def test_run_instance_agent_command_exception_propagates(self, mock_get_client):
+    async def test_run_instance_agent_command_exception_propagates(self, mock_write_client_factory, write_enabled_server):
         mock_client = MagicMock()
-        mock_get_client.return_value = mock_client
+        mock_write_client_factory.return_value = mock_client
         mock_client.create_instance_agent_command.side_effect = RuntimeError("boom")
 
-        async with Client(mcp) as client:
+        async with Client(write_enabled_server.mcp) as client:
             with pytest.raises(ToolError):
                 await client.call_tool(
                     "run_instance_agent_command",

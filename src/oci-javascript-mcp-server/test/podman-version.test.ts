@@ -160,22 +160,41 @@ test("Podman rejects a version returned after the monotonic probe deadline", asy
     now += delay;
     finishVersion(child, "podman version 6.1.0");
   }));
-  assert.equal((await run()).timedOut, true);
+  const response = executionToolResult(await run());
+  assert.equal(response.isError, true);
+  assert.deepEqual(response.structuredContent?.error, { message: "isolation provider failed" });
+  assert.equal(response.structuredContent?.timed_out, false);
   assert.deepEqual(commands, [["--version"]]);
   delay = 0;
   await run();
   assert.deepEqual(commands.map(args => args[1] ?? args[0]), ["--version", "--version", "create", "rm"]);
 });
 
-test("Podman shares one version check, then caches success", async t => {
+test("Podman shares an in-flight version check, then starts another check on the next call", async t => {
   const { commands, run } = mockPodman(t, child =>
     queueMicrotask(() => finishVersion(child, "podman version 6.1.0")));
   await Promise.all([run(), run(), run(), run()]);
   assert.equal(commands.filter(args => args[0] === "--version").length, 1);
   assert.equal(commands.filter(args => args[1] === "create").length, 4);
   await run();
-  assert.equal(commands.filter(args => args[0] === "--version").length, 1);
+  assert.equal(commands.filter(args => args[0] === "--version").length, 2);
   assert.equal(commands.filter(args => args[1] === "create").length, 5);
+});
+
+test("Podman rejects a downgrade between calls to the same provider", async t => {
+  let version = "6.1.0";
+  const { commands, run } = mockPodman(t, child =>
+    queueMicrotask(() => finishVersion(child, "podman version " + version)));
+  await run();
+  assert.deepEqual(commands.map(args => args[1] ?? args[0]), ["--version", "create", "rm"]);
+
+  const previousCalls = commands.length;
+  version = "5.7.0";
+  const response = executionToolResult(await run());
+  assert.equal(response.isError, true);
+  assert.deepEqual(response.structuredContent?.error, { message: upgrade });
+  assert.equal(response.structuredContent?.timed_out, false);
+  assert.deepEqual(commands.slice(previousCalls), [["--version"]]);
 });
 
 test("Podman checks again after upgrading a rejected CLI", async t => {
@@ -204,7 +223,7 @@ test("Podman cancellation leaves the version check running for another caller", 
   assert.deepEqual(commands.map(args => args[1] ?? args[0]), ["--version", "create", "rm"]);
 });
 
-for (const mode of ["deadline", "probe timeout", "cancellation", "failed signal", "never closes"]) {
+for (const mode of ["deadline", "deadline during join", "probe timeout", "cancellation", "failed signal", "never closes"]) {
   test("Podman bounds version probe teardown on " + mode, async t => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
     t.mock.method(performance, "now", () => Date.now());
@@ -222,18 +241,26 @@ for (const mode of ["deadline", "probe timeout", "cancellation", "failed signal"
       }
     });
     let completed = false;
-    const result = run({ signal: controller.signal, timeoutSeconds: mode === "deadline" ? 1 : 30 })
-      .finally(() => { completed = true; });
+    const expiresDuringJoin = mode === "deadline during join";
+    const timeoutSeconds = mode === "deadline" ? 1 : expiresDuringJoin ? 5.025 : 30;
+    const result = run({ signal: controller.signal, timeoutSeconds }).finally(() => { completed = true; });
     if (mode === "deadline") t.mock.timers.tick(1000);
-    else if (mode === "probe timeout") t.mock.timers.tick(5000);
-    else controller.abort();
+    else if (mode === "probe timeout" || expiresDuringJoin) {
+      t.mock.timers.tick(5000);
+      if (expiresDuringJoin) t.mock.timers.tick(25);
+    } else controller.abort();
     await setImmediate();
     assert.deepEqual(signals, ["SIGKILL"]);
     assert.equal(completed, false, "wait for close or the end of the join period");
     t.mock.timers.tick(mode === "never closes" ? 1000 : 50);
-    const outcome = await result;
+    const response = executionToolResult(await result);
     assert.equal(closed, mode !== "never closes");
-    assert.equal(outcome.timedOut, mode === "deadline" || mode === "probe timeout");
+    const callerExpired = mode === "deadline" || expiresDuringJoin;
+    const message = callerExpired ? "sandbox run deadline exceeded"
+      : mode === "probe timeout" ? "isolation provider failed" : "sandbox execution cancelled";
+    assert.equal(response.isError, true);
+    assert.deepEqual(response.structuredContent?.error, { message });
+    assert.equal(response.structuredContent?.timed_out, callerExpired);
     assert.deepEqual(commands, [["--version"]]);
   });
 }

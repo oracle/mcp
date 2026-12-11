@@ -20,7 +20,9 @@
 #
 FROM docker.io/library/python:3.13.18-alpine3.24@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
 
-ARG DBDOC_SHA256=383e228d3507d394366e204a058ae948ed1b308de1ea76aa4210f72e20074e31
+# Oracle AI Database 26ai bookshelf ZIP (Last-Modified: 2026-12-08).
+# Verify the new archive from Oracle before updating this pin.
+ARG DBDOC_SHA256=4dd5f27295844efd6854c0c485a1e54ed96f346a6229cdecf8d173c573188e35
 ENV HOME=/app
 WORKDIR /app
 

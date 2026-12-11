@@ -27,13 +27,16 @@ logger = Logger(__name__, level="INFO")
 
 mcp = FastMCP(name=__project__)
 
-_OCID_RE = re.compile(r"^ocid1\.[a-z0-9-]+\.[a-z0-9-]*\.[a-z0-9-]*\..+$")
+# Search embeds compartment and root-tenancy OCIDs in a quoted query literal.
+_COMPARTMENT_OCID_RE = re.compile(
+    r"ocid1\.(?:compartment|tenancy)\.[a-z0-9-]+\.[a-z0-9-]*\.[A-Za-z0-9_-]+"
+)
 _RESOURCE_TYPE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def _validate_compartment_id(compartment_id: str) -> str:
-    if not _OCID_RE.fullmatch(compartment_id):
-        raise ValueError("compartment_id must be a valid OCI OCID.")
+    if not _COMPARTMENT_OCID_RE.fullmatch(compartment_id):
+        raise ValueError("compartment_id must be a compartment or root-tenancy OCID.")
     return compartment_id
 
 

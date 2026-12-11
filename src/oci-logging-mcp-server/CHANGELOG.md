@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- Read responses with OCI Logging data now append a provenance notice to MCP content and expose `oracle.com/oci-data-provenance` in result `_meta`. Clients can keep using the existing structured output.
+
 ## 2.1.0
 
 ### Changed

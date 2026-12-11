@@ -18,6 +18,11 @@
 - Resolve Common from the published package within the existing dependency bounds
   for development and CI. Local Common source testing now requires explicit opt-in.
 
+### Fixed
+
+- Return bounded UTF-8 previews for SDK byte streams in `invoke_oci_api`, including
+  Fleet Software Update job and action output. Report when a preview is truncated.
+
 ## 2.3.1
 
 ### Security

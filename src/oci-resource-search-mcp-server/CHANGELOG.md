@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Structured searches reject malformed compartment and root-tenancy OCIDs before sending a query to OCI.
+
 ## 3.1.0
 
 ### Changed

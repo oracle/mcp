@@ -61,6 +61,7 @@ public final class LoadedConstants {
   /** MCP OAuth discovery config. */
   public static String MCP_OAUTH_SCOPES;
   public static String MCP_OAUTH_RESOURCE_URL;
+  public static String MCP_OAUTH_RESOURCE_METADATA_URL;
 
   /** Deep Data Security config. */
   public static boolean DEEPSEC_ENABLED;
@@ -119,6 +120,7 @@ public final class LoadedConstants {
     USER_TOKEN_JWT_JWKS_CACHE_SECONDS = longValue("userAuth.tokenValidation.jwt.jwksCacheSeconds", yamlProperties, systemProperties, 600);
     MCP_OAUTH_SCOPES = value("mcp.oauth.scopes", yamlProperties, systemProperties, "openid");
     MCP_OAUTH_RESOURCE_URL = value("mcp.oauth.resourceUrl", yamlProperties, systemProperties, null);
+    MCP_OAUTH_RESOURCE_METADATA_URL = value("mcp.oauth.resourceMetadataUrl", yamlProperties, systemProperties, null);
     DEEPSEC_ENABLED = bool("deepDataSecurity.enabled", yamlProperties, systemProperties, false);
     DEEPSEC_DATABASE_TOKEN_STATIC_VALUE = value("deepDataSecurity.databaseToken.staticValue", yamlProperties, systemProperties, null);
     DEEPSEC_DATABASE_TOKEN_ENDPOINT = value("deepDataSecurity.databaseToken.tokenEndpoint", yamlProperties, systemProperties, null);

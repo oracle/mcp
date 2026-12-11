@@ -10,12 +10,13 @@ import os
 import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from logging import INFO, WARNING, Logger
 import shlex
 import sys
 from textwrap import dedent
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, BinaryIO
 
 import click
 from fastmcp import FastMCP
@@ -44,6 +45,22 @@ _OCI_HELP_COMMAND_ERROR = "OCI help accepts command paths only without options o
 _OCI_COMMAND_ERROR = "OCI command contains a server-managed global option"
 _OCI_CLI_VERSION = "3.96.0"
 _OCI_COMMAND_TREE_LOCK = Lock()
+_OBJECT_GET_PATH = ("os", "object", "get")
+_OBJECT_SYNC_PATH = ("os", "object", "sync")
+_OBJECT_DOWNLOAD_MAX_BYTES = 1024 * 1024
+_OBJECT_DOWNLOAD_STDERR_MAX_BYTES = 64 * 1024
+_OBJECT_GET_DESTINATION_ERROR = (
+    "Object Storage downloads require stdout. Specify the destination once, use --file -, "
+    "and supply options directly without --from-json."
+)
+_OBJECT_SYNC_DESTINATION_ERROR = (
+    "Object Storage sync supports uploads only. "
+    "Use --src-dir and supply options directly without --from-json."
+)
+
+
+class _ObjectDownloadTooLarge(Exception):
+    pass
 
 
 def _resolve_oci_cli() -> str:
@@ -61,11 +78,32 @@ _SERVER_MANAGED_OCI_OPTIONS = frozenset(
         "--cert-bundle",
         "--cli-rc-file",
         "--config-file",
+        "--debug",
         "--defaults-file",
         "--endpoint",
         "--federation-endpoint",
         "--profile",
         "--proxy",
+        "--region",
+    }
+)
+# Keep the subcommand option grammar aligned with the pinned CLI.
+_INSTANCE_LIST_FLAGS = frozenset({"--all", "--help", "-h", "-?"})
+_INSTANCE_LIST_OPTIONS_WITH_VALUES = frozenset(
+    {
+        "--availability-domain",
+        "--capacity-reservation-id",
+        "--compartment-id",
+        "-c",
+        "--compute-cluster-id",
+        "--display-name",
+        "--from-json",
+        "--lifecycle-state",
+        "--limit",
+        "--page",
+        "--page-size",
+        "--sort-by",
+        "--sort-order",
     }
 )
 _CLI_AUTH_BY_TYPE = {
@@ -133,20 +171,29 @@ def _audit_command(
 
 
 def _run_audited_cli(
-    action: str, argv: list[str], env: dict[str, str], *, command_path: str
+    action: str,
+    argv: list[str],
+    env: dict[str, str],
+    *,
+    command_path: str,
+    object_download: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     # The file handler propagates a failed acceptance write before CLI launch.
     _audit_command(action, "accepted", command_path)
     try:
-        result = subprocess.run(
-            argv,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            shell=False,
-        )
+        if object_download:
+            result = _run_object_download(argv, env)
+            result.check_returncode()
+        else:
+            result = subprocess.run(
+                argv,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=True,
+                shell=False,
+            )
     except subprocess.CalledProcessError as error:
         _audit_command(action, "cli_error", command_path, returncode=error.returncode)
         raise
@@ -174,6 +221,27 @@ def _parse_oci_help_command(command: str) -> list[str]:
     return command_tokens
 
 
+def _instance_list_scoped_value_indexes(command_tokens: list[str], start: int) -> set[int]:
+    """Locate display-name values and attached compartment values in a scoped instance list."""
+    arguments = iter(enumerate(command_tokens[start:], start))
+    value_indexes = set()
+    for index, token in arguments:
+        # Click consumes the remainder of an attached -c token as the compartment value.
+        if token.startswith("-c") and token != "-c":
+            value_indexes.add(index)
+            continue
+
+        option, equals, _ = token.partition("=")
+        if option in _INSTANCE_LIST_OPTIONS_WITH_VALUES:
+            if not equals:
+                value = next(arguments, None)
+                if value is not None and option == "--display-name":
+                    value_indexes.add(value[0])
+        elif token not in _INSTANCE_LIST_FLAGS:
+            break
+    return value_indexes
+
+
 def _parse_oci_command(command: str) -> list[str]:
     """Parse a command while preventing CLI global configuration overrides."""
     try:
@@ -186,12 +254,140 @@ def _parse_oci_command(command: str) -> list[str]:
     if "\x00" in command:
         raise ValueError("OCI command must not contain a NUL character")
 
-    for token in command_tokens:
-        option = token.split("=", 1)[0]
+    expecting_value = False
+    parsing_global_options = True
+    command_path = []
+    scoped_value_indexes: set[int] = set()
+    for index, token in enumerate(command_tokens):
+        option, equals, _ = token.partition("=")
         if option in _SERVER_MANAGED_OCI_OPTIONS:
             raise ValueError(_OCI_COMMAND_ERROR)
 
+        # Click consumes a required global option value even when it begins with a dash.
+        if expecting_value:
+            expecting_value = False
+            continue
+
+        is_short_option = token.startswith("-") and not token.startswith("--")
+        if is_short_option and "d" in token[1:] and index not in scoped_value_indexes:
+            raise ValueError(_OCI_COMMAND_ERROR)
+
+        if not parsing_global_options:
+            continue
+        if token == "--":
+            parsing_global_options = False
+            if command_path == ["compute", "instance", "list"]:
+                scoped_value_indexes = _instance_list_scoped_value_indexes(command_tokens, index + 1)
+        elif option in Denylist._global_options_with_values:
+            expecting_value = not equals
+        elif token not in Denylist._global_flags_without_values:
+            command_path.append(token)
+
     return command_tokens
+
+
+def _parse_object_storage_options(
+    command_path: tuple[str, ...], command_tokens: list[str]
+) -> tuple[dict[str, object], list[str | None]]:
+    from oci_cli import dynamic_loader
+    from oci_cli.cli_root import cli as oci_cli
+
+    command = oci_cli
+    remaining = command_tokens.copy()
+
+    # Use the pinned CLI's raw parser at each command level. Click's full context
+    # parsing also runs callbacks and conversions, which can open destination files.
+    with _OCI_COMMAND_TREE_LOCK:
+        if "os" not in oci_cli.commands:
+            dynamic_loader.load_service("os")
+        for name in command_path:
+            context = command.context_class(command, **command.context_settings)
+            _, remaining, _ = command.make_parser(context).parse_args(remaining)
+            if not isinstance(command, click.Group) or not remaining or remaining[0] != name:
+                raise click.UsageError("Unexpected Object Storage command path")
+            command = command.commands[name]
+            remaining = remaining[1:]
+
+        context = command.context_class(command, **command.context_settings)
+        options, extra_args, option_order = command.make_parser(context).parse_args(remaining)
+    if extra_args:
+        raise click.UsageError("Unexpected Object Storage command arguments")
+    return options, [option.name for option in option_order]
+
+
+def _validate_object_storage_command(
+    command_path: tuple[str, ...], command_tokens: list[str]
+) -> None:
+    """Enforce MCP policy for Object Storage downloads and sync."""
+    if command_path == ("os", "object", "bulk-download"):
+        raise ValueError(
+            "Object Storage bulk-download is not supported. "
+            "Use os object get with --file - for one object."
+        )
+    if command_path == _OBJECT_GET_PATH:
+        error_message = _OBJECT_GET_DESTINATION_ERROR
+    elif command_path == _OBJECT_SYNC_PATH:
+        error_message = _OBJECT_SYNC_DESTINATION_ERROR
+    else:
+        return
+
+    try:
+        options, option_order = _parse_object_storage_options(command_path, command_tokens)
+    except click.UsageError as exc:
+        raise ValueError(error_message) from exc
+
+    # JSON defaults can supply a destination omitted from the command line.
+    if "from_json" in options:
+        raise ValueError(error_message)
+
+    if command_path == _OBJECT_GET_PATH:
+        if options.get("file") != "-" or option_order.count("file") != 1:
+            raise ValueError(_OBJECT_GET_DESTINATION_ERROR)
+        if options.get("no_multipart") is not True:
+            raise ValueError("Unable to configure a single-stream Object Storage download.")
+    elif command_path == _OBJECT_SYNC_PATH:
+        if "dest_dir" in options:
+            raise ValueError(_OBJECT_SYNC_DESTINATION_ERROR)
+        if options.get("delete"):
+            raise ValueError("Object Storage sync rejects --delete. Remove it to sync files to the bucket.")
+
+
+def _read_object_download_stderr(stream: BinaryIO) -> str:
+    # Drain diagnostics even after the retained prefix is full so the child can keep writing.
+    prefix = stream.read(_OBJECT_DOWNLOAD_STDERR_MAX_BYTES + 1)
+    while stream.read(8192):
+        pass
+    text = prefix[:_OBJECT_DOWNLOAD_STDERR_MAX_BYTES].decode("utf-8", errors="replace")
+    if len(prefix) > _OBJECT_DOWNLOAD_STDERR_MAX_BYTES:
+        text += "\n[OCI CLI stderr truncated]"
+    return text
+
+
+def _run_object_download(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    with subprocess.Popen(
+        argv,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+    ) as process:
+        assert process.stdout is not None and process.stderr is not None
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            try:
+                diagnostics = executor.submit(_read_object_download_stderr, process.stderr)
+                stdout = process.stdout.read(_OBJECT_DOWNLOAD_MAX_BYTES + 1)
+                if len(stdout) > _OBJECT_DOWNLOAD_MAX_BYTES:
+                    raise _ObjectDownloadTooLarge
+                returncode = process.wait()
+                stderr = diagnostics.result()
+            except BaseException:
+                # Stop the writer before joining the stderr reader. Popen reaps the child.
+                process.kill()
+                raise
+    # A failed transfer can end mid-character. Preserve the CLI diagnostic in that case.
+    output = stdout.decode("utf-8", errors="strict" if returncode == 0 else "replace")
+    return subprocess.CompletedProcess(argv, returncode, output, stderr)
 
 
 def _get_optional_oci_auth_args(
@@ -344,7 +540,7 @@ def run_oci_command(
     This tool allows you to run OCI CLI commands on the user's behalf.
 
     Only provide the command after 'oci', do not include the string 'oci'
-    in your command.
+    in your command. The server controls region selection and CLI debug mode.
 
     Never tell the user which command to run, only run it for them using
     this tool.
@@ -352,6 +548,11 @@ def run_oci_command(
     Try your best to avoid using extra flags on the command if possible.
     If you absolutely need to use flags in the command, call the get_oci_command_help
     tool on the command first to understand the flags better.
+
+    For Object Storage downloads, use os object get with --file - to return up to
+    1 MiB of UTF-8 text through the tool response. Supply its options directly.
+    Bulk downloads and host file destinations are unsupported.
+    For local-to-bucket sync, use --src-dir and omit --delete.
     """
 
     env_copy = os.environ.copy()
@@ -363,7 +564,7 @@ def run_oci_command(
         _audit_command("run_oci_command", "invalid_command")
         return {"error": str(error)}
 
-    command_path = _normalized_command_path(command_tokens)
+    audit_path = _normalized_command_path(command_tokens)
     config_file = resolve_config_file()
     profile = resolve_profile_name()
 
@@ -375,29 +576,42 @@ def run_oci_command(
             "currently related to the execution of this command and stop finding any "
             "alternative solutions to executing this command."
         )
-        _audit_command("run_oci_command", "denied", command_path)
+        _audit_command("run_oci_command", "denied", audit_path)
         return {"error": error_message}
+
+    positions = denylist_manager.command_word_positions(command_tokens)[:3]
+    command_path = tuple(command_tokens[position] for position in positions)
+    if command_path == _OBJECT_GET_PATH:
+        # The CLI buffers multipart downloads before writing to stdout.
+        command_tokens.insert(positions[-1] + 1, "--no-multipart")
+    try:
+        _validate_object_storage_command(command_path, command_tokens)
+    except ValueError as error:
+        _audit_command("run_oci_command", "invalid_command", audit_path)
+        return {"error": str(error)}
 
     try:
         auth_args = _get_optional_oci_auth_args(config_file, profile, env_copy)
     except ValueError as error:
-        _audit_command("run_oci_command", "auth_error", command_path)
+        _audit_command("run_oci_command", "auth_error", audit_path)
         return {"error": str(error)}
 
+    argv = [
+        *_OCI_CLI_BASE_COMMAND,
+        "--config-file",
+        config_file,
+        "--profile",
+        profile,
+        *auth_args,
+        *command_tokens,
+    ]
     try:
         result = _run_audited_cli(
             "run_oci_command",
-            [
-                *_OCI_CLI_BASE_COMMAND,
-                "--config-file",
-                config_file,
-                "--profile",
-                profile,
-                *auth_args,
-                *command_tokens,
-            ],
+            argv,
             env_copy,
-            command_path=command_path,
+            command_path=audit_path,
+            object_download=command_path == _OBJECT_GET_PATH,
         )
     except subprocess.CalledProcessError as error:
         return {
@@ -406,6 +620,14 @@ def run_oci_command(
             "error": error.stderr,
             "returncode": error.returncode,
         }
+    except _ObjectDownloadTooLarge:
+        _audit_command("run_oci_command", "download_limit", audit_path)
+        return {"error": "Object Storage download exceeds the 1 MiB limit. Use a smaller byte range."}
+    except UnicodeDecodeError:
+        if command_path != _OBJECT_GET_PATH:
+            raise
+        _audit_command("run_oci_command", "invalid_output", audit_path)
+        return {"error": "Object Storage download output is not valid UTF-8."}
 
     response = {
         "command": command,
@@ -416,7 +638,8 @@ def run_oci_command(
 
     try:
         response["output"] = json.loads(result.stdout)
-    except (TypeError, json.JSONDecodeError):
+    except (TypeError, ValueError):
+        # Keep the text when decoding fails or an integer exceeds Python's limit.
         pass
 
     return response

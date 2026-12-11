@@ -11,8 +11,10 @@ from typing import Literal, Optional
 
 import oci
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.providers.oci import OCIProvider
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.tools import tool
 from fastmcp.utilities.auth import parse_scopes
 from oci.cloud_guard import CloudGuardClient
 from oracle.oci_cloud_guard_mcp_server.models import (
@@ -24,6 +26,22 @@ from pydantic import Field
 from . import __project__, __version__
 
 logger = Logger(__name__, level="INFO")
+
+_RESTRICTED_WRITES_ENABLED = os.getenv("ORACLE_MCP_ENABLE_RESTRICTED_WRITES") == "true"
+
+_READ_TOOL_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": True,
+}
+
+_DESTRUCTIVE_WRITE_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 
 mcp = FastMCP(name=__project__)
 
@@ -92,6 +110,7 @@ def get_cloud_guard_client():
 
 
 @mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
     name="list_problems",
     description="Returns a list of all Problems identified by Cloud Guard.",
 )
@@ -136,6 +155,7 @@ def list_problems(
 
 
 @mcp.tool(
+    annotations=_READ_TOOL_ANNOTATIONS,
     name="get_problem_details",
     description="Get the details for a Problem identified by problemId.",
 )
@@ -145,7 +165,8 @@ def get_problem_details(problem_id: str = Field(..., description="The OCID of th
     return map_problem(problem)
 
 
-@mcp.tool(
+@tool(
+    annotations=_DESTRUCTIVE_WRITE_ANNOTATIONS,
     name="update_problem_status",
     description="Changes the current status of the problem, identified by problemId, to the status "
     "specified in the UpdateProblemStatusDetails resource that you pass.",
@@ -158,6 +179,9 @@ def update_problem_status(
     ),
     comment: Optional[str] = Field(None, description="A comment from the user"),
 ) -> Problem:
+    if not _RESTRICTED_WRITES_ENABLED:
+        raise ToolError("Restricted writes require ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true.")
+
     updated_problem_status = oci.cloud_guard.models.UpdateProblemStatusDetails(status=status, comment=comment)
     response = get_cloud_guard_client().update_problem_status(
         problem_id=problem_id,
@@ -165,6 +189,10 @@ def update_problem_status(
     )
     problem = response.data
     return map_problem(problem)
+
+
+if _RESTRICTED_WRITES_ENABLED:
+    mcp.add_tool(update_problem_status)
 
 
 def main():

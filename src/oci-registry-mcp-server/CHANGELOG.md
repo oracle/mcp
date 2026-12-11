@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 4.0.0
+
+### Breaking Changes
+
+- `delete_container_repository` requires explicit opt-in. Set `ORACLE_MCP_ENABLE_RESTRICTED_WRITES=true` before starting the server to enable this tool.
+
+### Added
+
+- MCP tool annotations describe read-only behavior and potential side effects.
+
 ## 3.1.0
 
 ### Changed

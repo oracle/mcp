@@ -36,7 +36,6 @@ Command inputs, waiting behavior and execution-output variants affect MCP caller
 ## Known gaps
 
 - Local OCI credential resolution is outside Common. This pass records the departure without migrating authentication.
-- The README tool table lists command tools that differ from the registered functions in server.py. Inspect registration before treating that table as the current tool surface.
 - Source definitions and available tests do not establish passing validation or live security/transport behavior. Record actual checks separately through the [shared evidence routes](../../docs/agent-development.md#evidence-and-context-routes).
 
 ## Workflow and context routing

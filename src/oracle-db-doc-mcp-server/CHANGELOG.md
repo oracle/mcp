@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Restore container builds by updating the SHA-256 pin for the current Oracle AI Database 26ai documentation archive.
+
 ## 1.1.0
 
 ### Changed

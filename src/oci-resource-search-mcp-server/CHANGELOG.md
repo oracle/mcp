@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Structured searches reject malformed compartment and root-tenancy OCIDs before sending a query to OCI.
+
 ### Security
 
 - Read responses with OCI Resource Search data now append a provenance notice to MCP content and expose `oracle.com/oci-data-provenance` in result `_meta`. Tool descriptions also identify returned text as untrusted data. Clients can keep using the existing structured output.

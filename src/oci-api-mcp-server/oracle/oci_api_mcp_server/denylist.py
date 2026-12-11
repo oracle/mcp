@@ -86,19 +86,22 @@ class Denylist:
             )
         )
 
-    def _command_words(self, command: str) -> list[str]:
+    def command_words(self, command_parts: list[str]) -> list[str]:
         """Return the OCI command path, excluding global options."""
-        command_parts = shlex.split(command)
-        if command_parts and command_parts[0] == "oci":
-            command_parts = command_parts[1:]
+        return [command_parts[i] for i in self.command_word_positions(command_parts)]
 
-        command_words = []
-        i = 0
+    def command_word_positions(self, command_parts: list[str]) -> list[int]:
+        """Locate the command path in the original argument list."""
+        positions = []
+        i = 1 if command_parts and command_parts[0] == "oci" else 0
         while i < len(command_parts):
             part = command_parts[i]
             if part.startswith("-"):
                 option = part.split("=", 1)[0]
-                if option in self._global_flags_without_values and "=" not in part:
+                # Click can consume the end-of-options marker before resolving a subcommand.
+                if part == "--" or (
+                    option in self._global_flags_without_values and "=" not in part
+                ):
                     i += 1
                 elif self._is_short_global_flag_cluster(part):
                     i += 1
@@ -109,19 +112,19 @@ class Denylist:
                         i += 2
                     else:
                         raise ValueError(f"Missing value for global OCI option: {option}")
-                elif command_words:
+                elif positions:
                     break
                 else:
                     raise ValueError(f"Unsupported leading OCI option: {option}")
             else:
-                command_words.append(part)
+                positions.append(i)
                 i += 1
 
-        return command_words
+        return positions
 
     def remove_params_from_command(self, command: str) -> str:
         """Removes parameters from an OCI CLI command."""
-        return " ".join(self._command_words(command))
+        return " ".join(self.command_words(shlex.split(command)))
 
     def isCommandInDenyList(self, command: str) -> bool:
         try:

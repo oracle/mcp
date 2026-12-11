@@ -4,7 +4,7 @@
 
 ### Security
 
-- Read responses with OCI Monitoring data now append a provenance notice to MCP content and expose `oracle.com/oci-data-provenance` in result `_meta`. Clients can keep using the existing structured output.
+- Read responses with OCI Monitoring data now append a provenance notice to MCP content and expose `oracle.com/oci-data-provenance` in result `_meta`. Tool descriptions also identify returned text as untrusted data. Clients can keep using the existing structured output.
 
 ## 2.1.0
 

@@ -15,6 +15,13 @@
   requests use the intended OCI HTTPS endpoint. Operations such as
   `getNamespace` continue to work without a namespace name.
 
+- Use one elapsed-time budget for Podman cleanup. After a command times out,
+  wait for it to close within the remaining grace period, even if signalling
+  fails. A CLI still running at the six-second guard can outlive the tool reply.
+
+- Wait for a pending Podman network creation to close before removing the
+  network. Report a cleanup failure if the budget expires.
+
 ## 0.2.0
 
 ### Breaking Changes

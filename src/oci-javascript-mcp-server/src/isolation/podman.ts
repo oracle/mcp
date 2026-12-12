@@ -17,6 +17,8 @@ const DEFAULT_IMAGE = "localhost/oci-javascript-mcp-runner:dev";
 const DEFAULT_MEMORY_LIMIT_MB = 128;
 const RUNNER_PORT = 50051;
 const PODMAN_COMMAND_TIMEOUT_MS = 5000;
+// Reserve time below the sandbox's 6s outer guard to join killed children.
+const PROVIDER_CLEANUP_TIMEOUT_MS = 5000;
 const PODMAN_CLOSE_GRACE_MS = 1000;
 const SAFE_IMAGE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$/;
 
@@ -182,21 +184,28 @@ export class PodmanIsolationProvider implements IsolationProvider {
     const terminate = () => cleanup ??= (async () => {
       stopping = true;
       versionCancellation.abort();
+      const cleanupDeadlineMs = performance.now() + PROVIDER_CLEANUP_TIMEOUT_MS;
       await ready;
       if (!networkStarted) return;
+      if (startupError instanceof PodmanCloseTimeout) {
+        // Removing the network before its creator closes could miss a later creation.
+        await withDeadline(startupError.closed, cleanupDeadlineMs - performance.now());
+      }
       await active?.terminate();
       if (child) {
-        if (completed && !closed) await waitForClose(close, 500);
+        if (completed && !closed) {
+          await waitForClose(close, Math.min(500, Math.max(0, cleanupDeadlineMs - performance.now())));
+        }
         if (!closed) killChildTree(child);
       }
       const errors: unknown[] = [];
       if (child) {
-        await runPodman(this.#cliPath, ["rm", "--force", "--ignore", name])
+        await runPodman(this.#cliPath, ["rm", "--force", "--ignore", name], cleanupDeadlineMs)
           .catch(error => errors.push(error));
         if (!closed) await waitForClose(close, 500);
         if (!closed) errors.push(new Error("sandbox runner did not close"));
       }
-      await runPodman(this.#cliPath, ["network", "rm", "--ignore", network])
+      await runPodman(this.#cliPath, ["network", "rm", "--ignore", network], cleanupDeadlineMs)
         .catch(error => errors.push(error));
       if (errors.length > 0) {
         throw errors[0];
@@ -336,10 +345,32 @@ function createTlsBootstrap() {
   };
 }
 
-function runPodman(command: string, args: string[]): Promise<void> {
+class PodmanCloseTimeout extends Error {
+  readonly closed: Promise<void>;
+
+  constructor(child: ChildProcess) {
+    super("Podman command timed out");
+    this.closed = new Promise(resolve => child.once("close", () => resolve()));
+  }
+}
+
+function runPodman(
+  command: string,
+  args: string[],
+  deadlineMs = performance.now() + PODMAN_COMMAND_TIMEOUT_MS
+): Promise<void> {
+  const timeoutMs = Math.min(PODMAN_COMMAND_TIMEOUT_MS, deadlineMs - performance.now());
+  if (timeoutMs <= 0) {
+    return Promise.reject(new Error("Podman cleanup deadline exceeded"));
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
-    const child = spawn(command, args, { env: runnerEnvironment(), stdio: "ignore" });
+    let timedOut = false;
+    const child = spawn(command, args, {
+      env: runnerEnvironment(),
+      stdio: "ignore",
+      detached: process.platform !== "win32"
+    });
     const finish = (error?: Error) => {
       if (settled) {
         return;
@@ -348,14 +379,28 @@ function runPodman(command: string, args: string[]): Promise<void> {
       clearTimeout(timeout);
       error ? reject(error) : resolve();
     };
-    child.once("error", () => finish(new Error("Podman command failed")));
+    child.on("error", () => {
+      // A failed signal does not tell us the spawned CLI has closed.
+      if (!timedOut) finish(new Error("Podman command failed"));
+    });
     child.once("close", code => finish(
-      code === 0 ? undefined : new Error("Podman command exited unsuccessfully")
+      timedOut || performance.now() > deadlineMs
+        ? new Error("Podman command timed out")
+        : code === 0
+        ? undefined
+        : new Error("Podman command exited unsuccessfully")
     ));
-    const timeout = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(new Error("Podman command timed out"));
-    }, PODMAN_COMMAND_TIMEOUT_MS);
+    let timeout = setTimeout(() => {
+      timedOut = true;
+      const joinMs = Math.max(0, deadlineMs + PODMAN_CLOSE_GRACE_MS - performance.now());
+      timeout = setTimeout(() => finish(new PodmanCloseTimeout(child)), joinMs);
+      timeout.unref();
+      try {
+        killChildTree(child);
+      } catch {
+        // Still wait for close or the end of the join budget if signalling throws.
+      }
+    }, timeoutMs);
     timeout.unref();
   });
 }

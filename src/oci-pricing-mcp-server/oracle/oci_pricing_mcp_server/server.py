@@ -531,6 +531,20 @@ async def pricing_get_sku_impl(
         }
 
 
+# Most SKU lookups pricing_search_name makes per requested item when require_priced=True
+REQUIRE_PRICED_LOOKUP_FACTOR = 3
+
+
+def _has_positive_price(item: dict[str, Any], currency: str) -> bool:
+    """True when the item has a positive unit price in exactly `currency`."""
+    if item.get("currencyCode") != currency or item.get("model") is None:
+        return False
+    try:
+        return float(item.get("value")) > 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 async def pricing_search_name_impl(
     query: str,
     currency: str | None = None,
@@ -565,37 +579,45 @@ async def pricing_search_name_impl(
     try:
         async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
             items = [it async for it in iter_all(client, cur, pages)]
-            hits = search_items(items, q, lim, prefer_currency=cur)
+            # require_priced drops unpriced hits, so look past the first `limit` matches to
+            # fill the result, but only up to a fixed number of SKU lookups.
+            budget = lim * REQUIRE_PRICED_LOOKUP_FACTOR if require_priced else lim
+            candidates = search_items(
+                items, q, len(items) if require_priced else lim, prefer_currency=cur
+            )
+            hits = candidates[:budget]
 
             # Enrich each hit via SKU endpoint to pick the most precise price in requested currency
             enriched: list[dict[str, Any]] = []
+            lookup_failed = False
             for sm in hits:
+                if len(enriched) >= lim:
+                    break
                 pn = sm.get("partNumber")
                 got = sm
-                if pn:
-                    detail = await fetch(client, API, {"partNumber": pn, "currencyCode": cur})
-                    det_items = detail.get("items") or []
-                    if det_items:
-                        got = simplify(det_items[0], cur)
-                        if not got.get("currencyCode"):
-                            got["currencyCode"] = cur
-
-                    # Add alternate-currency reference when zero/missing
-                    got = await _enrich_with_alt_currency_if_zero(client, got, pn, cur)
-
-                if require_priced:
-                    # Keep only items with positive value in the requested currency
+                if pn and not lookup_failed:
                     try:
-                        if got.get("model") is not None and got.get("value") is not None:
-                            if float(got["value"]) > 0.0:
-                                enriched.append(got)
-                    except Exception:
-                        # Non-numeric value -> drop when require_priced
-                        pass
-                else:
+                        detail = await fetch(client, API, {"partNumber": pn, "currencyCode": cur})
+                    except httpx.HTTPError:
+                        # Keep what was collected so far; the remaining hits keep their
+                        # listing price instead of failing the whole search.
+                        lookup_failed = True
+                    else:
+                        det_items = detail.get("items") or []
+                        if det_items:
+                            got = simplify(det_items[0], cur)
+                            if not got.get("currencyCode"):
+                                got["currencyCode"] = cur
+
+                        # Add alternate-currency reference when zero/missing (useless for
+                        # items that require_priced is about to drop)
+                        if not require_priced:
+                            got = await _enrich_with_alt_currency_if_zero(client, got, pn, cur)
+
+                if not require_priced or _has_positive_price(got, cur):
                     enriched.append(got)
 
-            return {
+            result: dict[str, Any] = {
                 "kind": "search",
                 "query": q,
                 "currency": cur,
@@ -603,6 +625,13 @@ async def pricing_search_name_impl(
                 "items": enriched,
                 "note": "fuzzy search; per-item price enriched via SKU endpoint",
             }
+            budget_exhausted = len(enriched) < lim and len(candidates) > len(hits)
+            if lookup_failed or budget_exhausted:
+                result["incomplete"] = True
+                result["incompleteReason"] = (
+                    "sku-lookup-failed" if lookup_failed else "lookup-budget-exhausted"
+                )
+            return result
     except httpx.HTTPError as e:
         return {"kind": "error", "note": "http-error", "error": str(e), "items": []}
 

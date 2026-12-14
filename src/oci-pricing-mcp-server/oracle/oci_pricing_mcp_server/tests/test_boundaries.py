@@ -145,6 +145,99 @@ def test_search_normalizes_currency_and_clamps_result_count(monkeypatch, currenc
     assert all(item["currencyCode"] == "JPY" and item["value"] == 200 for item in result["items"])
 
 
+def _priced_listing(prices):
+    """Listing items P00, P01, ... with the given (currency, value) price each."""
+    return [
+        {
+            "partNumber": f"P{index:02}",
+            "displayName": f"Compute Shape {index}",
+            "prices": [{"currencyCode": currency, "prices": [{"model": "PAYG", "value": value}]}],
+        }
+        for index, (currency, value) in enumerate(prices)
+    ]
+
+
+def _serve_listing(monkeypatch, items, fail_part_number=None):
+    """Answer listing and SKU requests from `items`; return the SKU lookups made."""
+    monkeypatch.setattr(server, "DEFAULT_CCY", "USD")
+    monkeypatch.setattr(server, "ALT_CCY", None)
+    monkeypatch.setattr(server, "_RETRIES", 0)
+    detail_lookups: list[str] = []
+
+    async def get(client, url, *, params, headers):
+        found = items
+        if "partNumber" in params:
+            detail_lookups.append(params["partNumber"])
+            if params["partNumber"] == fail_part_number:
+                raise httpx.ConnectError("connection refused", request=httpx.Request("GET", url))
+            found = [item for item in items if item["partNumber"] == params["partNumber"]]
+        return httpx.Response(200, json={"items": found}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+    return detail_lookups
+
+
+def _search(limit=5):
+    return asyncio.run(
+        server.pricing_search_name("Compute", currency="USD", limit=limit, require_priced=True)
+    )
+
+
+def test_search_require_priced_fills_the_limit_past_unpriced_hits(monkeypatch):
+    unpriced = 3
+    items = _priced_listing([("USD", 0 if index < unpriced else 10) for index in range(25)])
+    detail_lookups = _serve_listing(monkeypatch, items)
+
+    result = _search()
+
+    assert result["returned"] == 5
+    assert [item["partNumber"] for item in result["items"]] == [
+        f"P{index:02}" for index in range(unpriced, unpriced + 5)
+    ]
+    assert "incomplete" not in result
+    # Only the candidates needed to fill the limit are looked up, not the whole listing.
+    assert detail_lookups == [f"P{index:02}" for index in range(unpriced + 5)]
+
+
+def test_search_require_priced_ignores_prices_in_another_currency(monkeypatch):
+    # P00 and P01 only have a EUR price; asking for USD must not count them as priced.
+    items = _priced_listing([("EUR", 10), ("EUR", 10)] + [("USD", 10)] * 5)
+    _serve_listing(monkeypatch, items)
+
+    result = _search(limit=3)
+
+    assert [item["partNumber"] for item in result["items"]] == ["P02", "P03", "P04"]
+    assert all(item["currencyCode"] == "USD" for item in result["items"])
+
+
+def test_search_require_priced_caps_sku_lookups_and_flags_incomplete(monkeypatch):
+    # 100 zero-priced matches before the priced ones: stop after 3 lookups per requested item.
+    items = _priced_listing([("USD", 0)] * 100 + [("USD", 10)] * 5)
+    detail_lookups = _serve_listing(monkeypatch, items)
+
+    result = _search(limit=5)
+
+    assert len(detail_lookups) == 5 * server.REQUIRE_PRICED_LOOKUP_FACTOR
+    assert result["returned"] == 0
+    assert result["incomplete"] is True
+    assert result["incompleteReason"] == "lookup-budget-exhausted"
+
+
+def test_search_keeps_collected_prices_when_a_sku_lookup_fails(monkeypatch):
+    items = _priced_listing([("USD", 10)] * 6)
+    detail_lookups = _serve_listing(monkeypatch, items, fail_part_number="P02")
+
+    result = _search(limit=5)
+
+    assert result["kind"] == "search"
+    assert [item["partNumber"] for item in result["items"]] == ["P00", "P01", "P02", "P03", "P04"]
+    assert all(item["value"] == 10 for item in result["items"])
+    assert result["incomplete"] is True
+    assert result["incompleteReason"] == "sku-lookup-failed"
+    # No more SKU lookups after the failure: the rest keep their listing price.
+    assert detail_lookups == ["P00", "P01", "P02"]
+
+
 @pytest.mark.parametrize(
     "href",
     [

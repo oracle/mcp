@@ -8,12 +8,16 @@ Contracts and safeguards for the four Recovery Service write tools.
 
 import json
 import logging
+import os
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import oci
 import pytest
 from fastmcp import Client
+from fastmcp.client.transports import StdioTransport
+from fastmcp.exceptions import ToolError
 
 from oracle.oci_recovery_mcp_server import clients, logging_setup, telemetry, write_tools
 from oracle.oci_recovery_mcp_server.app import mcp
@@ -388,7 +392,7 @@ def test_create_error_audit_omits_echoed_tag(tool_name, recovery_client, monkeyp
         ),
     )
     with caplog.at_level(logging.INFO, logger=logging_setup.logger.name):
-        with pytest.raises(oci.exceptions.ServiceError):
+        with pytest.raises(ToolError) as error:
             if tool_name == "create_protection_policy":
                 write_tools.create_protection_policy(
                     COMPARTMENT, "policy", 14, "retry-token", freeform_tags={"purpose": sentinel}
@@ -397,6 +401,7 @@ def test_create_error_audit_omits_echoed_tag(tool_name, recovery_client, monkeyp
                 write_tools.create_recovery_service_subnet(
                     COMPARTMENT, "rss", VCN, [SUBNET], "retry-token", freeform_tags={"purpose": sentinel}
                 )
+    assert sentinel not in str(error.value)
     records = [json.loads(record.message) for record in caplog.records if record.message.startswith("{")]
     errors = [record for record in records if record["phase"] == "error"]
     assert {record["event"] for record in errors} == {"tool_call", "oci_call"}
@@ -408,6 +413,85 @@ def test_create_error_audit_omits_echoed_tag(tool_name, recovery_client, monkeyp
         assert payload["opc_request_id"] == "service-request-123"
         assert "error" not in payload and "traceback" not in payload
     assert sentinel not in "\n".join(record.message for record in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_stdio_create_errors_omit_echoed_tags_from_response_and_stderr(tmp_path):
+    """Exercise FastMCP's actual stdio error path with an offline OCI rejection."""
+    sentinel = "synthetic-sensitive-tag-value"
+    script = tmp_path / "rejected_create_server.py"
+    script.write_text(
+        "\n".join(
+            [
+                "import oci",
+                "from unittest.mock import MagicMock",
+                "from oracle.oci_recovery_mcp_server import auth, clients, server",
+                "def get_client(*args, **kwargs):",
+                "    client = MagicMock()",
+                "    error = oci.exceptions.ServiceError(",
+                "        400, 'InvalidParameter', {'opc-request-id': 'service-request-123'},",
+                f"        'Rejected tag {sentinel}'",
+                "    )",
+                "    client.create_protection_policy.side_effect = error",
+                "    client.create_recovery_service_subnet.side_effect = error",
+                "    return client",
+                "clients.get_recovery_client = get_client",
+                "auth._resolved_auth_type_label = lambda: 'test'",
+                "server.main()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    stderr_file = tmp_path / "stderr.log"
+    env = os.environ.copy()
+    env.pop("ORACLE_MCP_HOST", None)
+    env.pop("ORACLE_MCP_PORT", None)
+    env.update(
+        ORACLE_MCP_STATE_DIR=str(tmp_path / "state"),
+        ORACLE_MCP_LOG_TO_STDOUT="1",
+    )
+    transport = StdioTransport(
+        command=sys.executable,
+        args=[str(script)],
+        cwd=os.getcwd(),
+        env=env,
+        keep_alive=False,
+        log_file=stderr_file,
+    )
+    async with Client(transport) as client:
+        for tool_name, arguments in (
+            (
+                "create_protection_policy",
+                {
+                    "compartment_id": COMPARTMENT,
+                    "display_name": "policy",
+                    "backup_retention_period_in_days": 14,
+                    "opc_retry_token": "retry-token",
+                    "freeform_tags": {"purpose": sentinel},
+                },
+            ),
+            (
+                "create_recovery_service_subnet",
+                {
+                    "compartment_id": COMPARTMENT,
+                    "display_name": "rss",
+                    "vcn_id": VCN,
+                    "subnets": [SUBNET],
+                    "opc_retry_token": "retry-token",
+                    "freeform_tags": {"purpose": sentinel},
+                },
+            ),
+        ):
+            result = await client.call_tool(tool_name, arguments, raise_on_error=False)
+            assert result.is_error
+            response = str(result)
+            assert "InvalidParameter" in response
+            assert "service-request-123" in response
+            assert sentinel not in response
+    stderr = stderr_file.read_text(encoding="utf-8")
+    assert "Error calling tool" in stderr
+    assert "service-request-123" in stderr
+    assert sentinel not in stderr
 
 
 @pytest.mark.asyncio

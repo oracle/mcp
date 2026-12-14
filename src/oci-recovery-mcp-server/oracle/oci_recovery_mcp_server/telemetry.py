@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import oci
+from fastmcp.exceptions import ToolError
 
 from . import auth, logging_setup
 
@@ -476,6 +477,13 @@ def _tool_logger(tool_name: str):
                     },
                     level=logging.ERROR,
                 )
+                if tool_name in _CREATE_OPERATIONS and isinstance(e, oci.exceptions.ServiceError):
+                    details = _create_error_metadata(e)
+                    raise ToolError(
+                        f"OCI {tool_name} failed (status {details['status']}, "
+                        f"code {details['service_code']}, request ID {details['opc_request_id']}). "
+                        "Reuse the same opc_retry_token if retrying."
+                    ) from None
                 raise
             finally:
                 _MCP_PARTIAL_RESULT_CONTEXT.reset(partial_token)

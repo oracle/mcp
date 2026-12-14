@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The server now exposes 29 tools, including four write tools; OCI IAM permissions govern their use. Protected database writes remain out of scope.
-- Default create audit records omit tag values, raw request bodies and raw error messages.
+- Default create audit records and OCI create errors returned to callers omit tag values, raw request bodies and raw error messages.
 
 ## 3.2.0
 

@@ -6,6 +6,8 @@ https://oss.oracle.com/licenses/upl.
 Contracts and safeguards for the four Recovery Service write tools.
 """
 
+import json
+import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -13,10 +15,11 @@ import oci
 import pytest
 from fastmcp import Client
 
-from oracle.oci_recovery_mcp_server import clients, write_tools
+from oracle.oci_recovery_mcp_server import clients, logging_setup, telemetry, write_tools
 from oracle.oci_recovery_mcp_server.app import mcp
 
 COMPARTMENT = "ocid1.compartment.oc1..example"
+TENANCY = "ocid1.tenancy.oc1..example"
 POLICY = "ocid1.protectionpolicy.oc1..example"
 RSS = "ocid1.recoveryservicesubnet.oc1..example"
 VCN = "ocid1.vcn.oc1..example"
@@ -27,6 +30,8 @@ NSG = "ocid1.networksecuritygroup.oc1..example"
 @pytest.fixture
 def recovery_client(monkeypatch):
     client = MagicMock()
+    client.delete_protection_policy.return_value = SimpleNamespace(headers={})
+    client.delete_recovery_service_subnet.return_value = SimpleNamespace(headers={})
     monkeypatch.setattr(clients, "get_recovery_client", lambda *a, **kw: client)
     return client
 
@@ -109,18 +114,20 @@ def test_create_recovery_service_subnet_passes_sdk_details_and_returns_model(
 @pytest.mark.parametrize(
     "call",
     [
-        lambda: write_tools.create_protection_policy("bad", "name", 14),
-        lambda: write_tools.create_protection_policy(COMPARTMENT, " ", 14),
-        lambda: write_tools.create_protection_policy(COMPARTMENT, "name", 0),
-        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", "bad", [SUBNET]),
-        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, []),
-        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, [SUBNET, SUBNET]),
-        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, ["bad"]),
+        lambda: write_tools.create_protection_policy("bad", "name", 14, "token"),
+        lambda: write_tools.create_protection_policy(COMPARTMENT, " ", 14, "token"),
+        lambda: write_tools.create_protection_policy(COMPARTMENT, "name", 0, "token"),
+        lambda: write_tools.create_protection_policy(COMPARTMENT, "name", 14, " "),
+        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", "bad", [SUBNET], "token"),
+        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, [], "token"),
+        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, [SUBNET, SUBNET], "token"),
+        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, ["bad"], "token"),
+        lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, [SUBNET], " "),
         lambda: write_tools.create_recovery_service_subnet(
-            COMPARTMENT, "name", VCN, [SUBNET], nsg_ids=[NSG] * 6
+            COMPARTMENT, "name", VCN, [SUBNET], "token", nsg_ids=[NSG] * 6
         ),
         lambda: write_tools.create_recovery_service_subnet(
-            COMPARTMENT, "name", VCN, [SUBNET], nsg_ids=["bad"]
+            COMPARTMENT, "name", VCN, [SUBNET], "token", nsg_ids=["bad"]
         ),
     ],
 )
@@ -129,6 +136,50 @@ def test_create_rejects_invalid_input_before_oci_call(call, recovery_client):
         call()
     recovery_client.create_protection_policy.assert_not_called()
     recovery_client.create_recovery_service_subnet.assert_not_called()
+
+
+def test_policy_retry_after_ambiguous_timeout_reuses_caller_token(recovery_client):
+    resource = oci.recovery.models.ProtectionPolicy(
+        id=POLICY,
+        compartment_id=COMPARTMENT,
+        display_name="policy",
+        backup_retention_period_in_days=14,
+    )
+    recovery_client.create_protection_policy.side_effect = [
+        TimeoutError("connection lost after send"),
+        SimpleNamespace(data=resource),
+    ]
+    with pytest.raises(TimeoutError):
+        write_tools.create_protection_policy(COMPARTMENT, "policy", 14, "same-token")
+    result = write_tools.create_protection_policy(COMPARTMENT, "policy", 14, "same-token")
+    assert result.id == POLICY
+    assert recovery_client.create_protection_policy.call_count == 2
+    for call in recovery_client.create_protection_policy.call_args_list:
+        assert call.kwargs["opc_retry_token"] == "same-token"
+        assert call.args[0].display_name == "policy"
+
+
+def test_invalid_create_call_does_not_leave_telemetry_context(recovery_client):
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        write_tools.create_protection_policy(
+            COMPARTMENT, "policy", 14, "token", unknown_parameter="value"
+        )
+    recovery_client.create_protection_policy.assert_not_called()
+    assert telemetry._MCP_REQUEST_ID_CONTEXT.get() is None
+
+
+@pytest.mark.parametrize("compartment", [COMPARTMENT, TENANCY])
+def test_create_accepts_root_compartment_for_both_resources(compartment, recovery_client):
+    recovery_client.create_protection_policy.return_value = SimpleNamespace(
+        data=oci.recovery.models.ProtectionPolicy(id=POLICY, compartment_id=compartment)
+    )
+    recovery_client.create_recovery_service_subnet.return_value = SimpleNamespace(
+        data=oci.recovery.models.RecoveryServiceSubnet(id=RSS, compartment_id=compartment)
+    )
+    write_tools.create_protection_policy(compartment, "policy", 14, "policy-token")
+    write_tools.create_recovery_service_subnet(compartment, "rss", VCN, [SUBNET], "rss-token")
+    assert recovery_client.create_protection_policy.call_args.args[0].compartment_id == compartment
+    assert recovery_client.create_recovery_service_subnet.call_args.args[0].compartment_id == compartment
 
 
 @pytest.mark.parametrize(
@@ -160,6 +211,43 @@ def test_delete_checks_target_and_passes_etag(resource_id, get_name, delete_name
             "if_match": "current-version",
         }
     )
+
+
+@pytest.mark.parametrize(
+    "resource_id,get_name,delete_name,call",
+    [
+        (
+            POLICY,
+            "get_protection_policy",
+            "delete_protection_policy",
+            lambda compartment: write_tools.delete_protection_policy(POLICY, "expected", compartment),
+        ),
+        (
+            RSS,
+            "get_recovery_service_subnet",
+            "delete_recovery_service_subnet",
+            lambda compartment: write_tools.delete_recovery_service_subnet(RSS, "expected", compartment),
+        ),
+    ],
+)
+def test_delete_accepts_root_compartment_and_returns_work_request(
+    resource_id, get_name, delete_name, call, recovery_client
+):
+    getattr(recovery_client, get_name).return_value = SimpleNamespace(
+        data=SimpleNamespace(display_name="expected", compartment_id=TENANCY),
+        headers={"etag": "current-version"},
+    )
+    getattr(recovery_client, delete_name).return_value = SimpleNamespace(
+        headers={"opc-work-request-id": "wr-synthetic"}
+    )
+    assert call(TENANCY) == {
+        "id": resource_id,
+        "status": "DELETE_REQUESTED",
+        "work_request_id": "wr-synthetic",
+    }
+    getattr(recovery_client, delete_name).assert_called_once()
+    with pytest.raises(ValueError, match="compartment"):
+        call(COMPARTMENT)
 
 
 def test_delete_accepts_alternate_recovery_policy_ocid(recovery_client):
@@ -222,7 +310,7 @@ def test_delete_rejects_invalid_input_before_oci_call(call, recovery_client):
 def test_sdk_failures_propagate(recovery_client):
     recovery_client.create_protection_policy.side_effect = RuntimeError("create failed")
     with pytest.raises(RuntimeError, match="create failed"):
-        write_tools.create_protection_policy(COMPARTMENT, "name", 14)
+        write_tools.create_protection_policy(COMPARTMENT, "name", 14, "token")
     recovery_client.get_recovery_service_subnet.return_value = SimpleNamespace(
         data=SimpleNamespace(display_name="name", compartment_id=COMPARTMENT),
         headers={"etag": "v1"},
@@ -230,6 +318,49 @@ def test_sdk_failures_propagate(recovery_client):
     recovery_client.delete_recovery_service_subnet.side_effect = RuntimeError("in use")
     with pytest.raises(RuntimeError, match="in use"):
         write_tools.delete_recovery_service_subnet(RSS, "name", COMPARTMENT)
+
+
+@pytest.mark.parametrize("tool_name", ["create_protection_policy", "create_recovery_service_subnet"])
+def test_create_audit_logs_omit_tags_and_raw_body(tool_name, recovery_client, monkeypatch, caplog):
+    sentinel = "synthetic-sensitive-tag-value"
+    if tool_name == "create_protection_policy":
+        recovery_client.create_protection_policy.return_value = SimpleNamespace(
+            data=oci.recovery.models.ProtectionPolicy(id=POLICY, compartment_id=COMPARTMENT)
+        )
+    else:
+        recovery_client.create_recovery_service_subnet.return_value = SimpleNamespace(
+            data=oci.recovery.models.RecoveryServiceSubnet(id=RSS, compartment_id=COMPARTMENT)
+        )
+    wrapped = telemetry._wrap_oci_client(recovery_client, request_id="audit-request", client_name="recovery")
+    monkeypatch.setattr(clients, "get_recovery_client", lambda *a, **kw: wrapped)
+    with caplog.at_level(logging.INFO, logger=logging_setup.logger.name):
+        if tool_name == "create_protection_policy":
+            write_tools.create_protection_policy(
+                COMPARTMENT,
+                "policy",
+                14,
+                "retry-token",
+                freeform_tags={"purpose": sentinel},
+                defined_tags={"namespace": {"purpose": sentinel}},
+            )
+        else:
+            write_tools.create_recovery_service_subnet(
+                COMPARTMENT,
+                "rss",
+                VCN,
+                [SUBNET],
+                "retry-token",
+                freeform_tags={"purpose": sentinel},
+                defined_tags={"namespace": {"purpose": sentinel}},
+            )
+    records = [json.loads(record.message) for record in caplog.records if record.message.startswith("{")]
+    starts = [record for record in records if record["phase"] == "start"]
+    assert {record["event"] for record in starts} == {"tool_call", "oci_call"}
+    assert all(record["request_id"] for record in starts)
+    assert all(record["payload"]["target"]["compartment_id"] == COMPARTMENT for record in starts)
+    assert all("args" not in record["payload"] and "kwargs" not in record["payload"] for record in starts)
+    assert sentinel not in "\n".join(record.message for record in caplog.records)
+    assert "retry-token" not in "\n".join(record.message for record in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -242,9 +373,10 @@ async def test_write_tools_are_registered_with_protocol_schemas(recovery_client)
         "create_recovery_service_subnet",
         "delete_recovery_service_subnet",
     } <= tools.keys()
-    assert {"compartment_id", "display_name", "backup_retention_period_in_days"} <= set(
+    assert {"compartment_id", "display_name", "backup_retention_period_in_days", "opc_retry_token"} <= set(
         tools["create_protection_policy"].input_schema["required"]
     )
+    assert "opc_retry_token" in tools["create_recovery_service_subnet"].input_schema["required"]
     assert {"expected_display_name", "expected_compartment_id"} <= set(
         tools["delete_recovery_service_subnet"].input_schema["required"]
     )
@@ -279,6 +411,12 @@ async def test_write_tools_serialize_create_and_delete_results_over_mcp(
         data=SimpleNamespace(display_name="rss", compartment_id=COMPARTMENT),
         headers={"etag": "v2"},
     )
+    recovery_client.delete_protection_policy.return_value = SimpleNamespace(
+        headers={"opc-work-request-id": "policy-work-request"}
+    )
+    recovery_client.delete_recovery_service_subnet.return_value = SimpleNamespace(
+        headers={"opc-work-request-id": "subnet-work-request"}
+    )
 
     async with Client(mcp) as client:
         policy = await client.call_tool(
@@ -287,6 +425,7 @@ async def test_write_tools_serialize_create_and_delete_results_over_mcp(
                 "compartment_id": COMPARTMENT,
                 "display_name": "policy",
                 "backup_retention_period_in_days": 14,
+                "opc_retry_token": "policy-token",
             },
         )
         rss = await client.call_tool(
@@ -296,6 +435,7 @@ async def test_write_tools_serialize_create_and_delete_results_over_mcp(
                 "display_name": "rss",
                 "vcn_id": VCN,
                 "subnets": [SUBNET],
+                "opc_retry_token": "subnet-token",
             },
         )
         deleted_policy = await client.call_tool(
@@ -320,5 +460,10 @@ async def test_write_tools_serialize_create_and_delete_results_over_mcp(
     assert deleted_policy.structured_content == {
         "id": POLICY,
         "status": "DELETE_REQUESTED",
+        "work_request_id": "policy-work-request",
     }
-    assert deleted_rss.structured_content == {"id": RSS, "status": "DELETE_REQUESTED"}
+    assert deleted_rss.structured_content == {
+        "id": RSS,
+        "status": "DELETE_REQUESTED",
+        "work_request_id": "subnet-work-request",
+    }

@@ -72,6 +72,17 @@ _MCP_TOOL_CODES = {
     "list_db_systems": "lds",
     "get_db_system": "gds",
 }
+_CREATE_OPERATIONS = {"create_protection_policy", "create_recovery_service_subnet"}
+
+
+def _create_target_metadata(values: Any) -> dict[str, str]:
+    """Keep only OCI scope identifiers from a create request in INFO audit records."""
+    target = {}
+    for key in ("compartment_id", "vcn_id"):
+        value = values.get(key) if isinstance(values, dict) else getattr(values, key, None)
+        if isinstance(value, str):
+            target[key] = value
+    return target
 
 
 def _marker_fragment(value: str, length: int) -> str:
@@ -265,17 +276,18 @@ def _wrap_oci_client(client: Any, *, request_id: str, client_name: str):
                 if supports_opc_request_id:
                     kwargs["opc_request_id"] = _mcp_opc_request_id(kwargs.get("opc_request_id") or request_id)
                 start = time.time()
+                start_payload = {"client": client_name, "method": name}
+                if name in _CREATE_OPERATIONS:
+                    start_payload["target"] = _create_target_metadata(args[0]) if args else {}
+                else:
+                    start_payload["args"] = logging_setup._safe_jsonable(args)
+                    start_payload["kwargs"] = logging_setup._safe_jsonable(kwargs)
                 logging_setup._log_event(
                     "oci_call",
                     request_id=request_id,
                     tool=None,
                     phase="start",
-                    payload={
-                        "client": client_name,
-                        "method": name,
-                        "args": logging_setup._safe_jsonable(args),
-                        "kwargs": logging_setup._safe_jsonable(kwargs),
-                    },
+                    payload=start_payload,
                 )
                 try:
                     resp = attr(*args, **kwargs)
@@ -392,15 +404,23 @@ def _tool_logger(tool_name: str):
             actor_id_token = _MCP_ACTOR_ID_CONTEXT.set(_mcp_actor_id())
             tool_id_token = _MCP_TOOL_ID_CONTEXT.set(tool_name)
             partial_token = _MCP_PARTIAL_RESULT_CONTEXT.set([])
+            if tool_name in _CREATE_OPERATIONS:
+                try:
+                    inputs = inspect.signature(fn).bind_partial(*args, **kwargs).arguments
+                except TypeError:
+                    inputs = {}
+                start_payload = {"target": _create_target_metadata(inputs)}
+            else:
+                start_payload = {
+                    "args": logging_setup._safe_jsonable(args),
+                    "kwargs": logging_setup._safe_jsonable(kwargs),
+                }
             logging_setup._log_event(
                 "tool_call",
                 request_id=request_id,
                 tool=tool_name,
                 phase="start",
-                payload={
-                    "args": logging_setup._safe_jsonable(args),
-                    "kwargs": logging_setup._safe_jsonable(kwargs),
-                },
+                payload=start_payload,
             )
             try:
                 out = fn(*args, **kwargs)

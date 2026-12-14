@@ -72,14 +72,18 @@ def _delete_checked(
     etag = (response.headers or {}).get("etag")
     if not etag:
         raise ValueError("OCI did not return an ETag; refusing an unconditional delete")
-    getattr(client, delete_method)(**{id_parameter: resource_id, "if_match": etag})
+    delete_response = getattr(client, delete_method)(**{id_parameter: resource_id, "if_match": etag})
     logger.info(
         "Requested %s deletion for %s in %s",
         delete_method,
         resource_id,
         expected_compartment_id,
     )
-    return {"id": resource_id, "status": "DELETE_REQUESTED"}
+    result = {"id": resource_id, "status": "DELETE_REQUESTED"}
+    work_request_id = (delete_response.headers or {}).get("opc-work-request-id")
+    if work_request_id:
+        result["work_request_id"] = work_request_id
+    return result
 
 
 @mcp.tool(
@@ -88,19 +92,21 @@ def _delete_checked(
 )
 @telemetry._tool_logger("create_protection_policy")
 def create_protection_policy(
-    compartment_id: Annotated[str, "Compartment OCID"],
+    compartment_id: Annotated[str, "Compartment or root tenancy OCID"],
     display_name: Annotated[str, "Name for the new custom policy"],
     backup_retention_period_in_days: Annotated[int, "Positive number of days to retain backups"],
+    opc_retry_token: Annotated[str, "Caller-generated token; reuse for retries of this request"],
     must_enforce_cloud_locality: Annotated[
         bool | None, "Require backup storage in the database's cloud locality"
     ] = None,
     freeform_tags: Annotated[dict[str, str] | None, "Freeform resource tags"] = None,
     defined_tags: Annotated[dict[str, dict[str, Any]] | None, "Defined resource tags"] = None,
-    opc_retry_token: Annotated[str | None, "Stable token to safely retry this create request"] = None,
     region: Annotated[str | None, "OCI region for the request"] = None,
 ) -> ProtectionPolicy:
-    _ocid(compartment_id, "compartment")
+    _ocid(compartment_id, "compartment", "tenancy")
     _name(display_name)
+    if not opc_retry_token or not opc_retry_token.strip():
+        raise ValueError("opc_retry_token must be a nonempty caller-generated token")
     if backup_retention_period_in_days <= 0:
         raise ValueError("backup_retention_period_in_days must be positive")
     details = oci.recovery.models.CreateProtectionPolicyDetails(
@@ -111,9 +117,8 @@ def create_protection_policy(
         freeform_tags=freeform_tags,
         defined_tags=defined_tags,
     )
-    kwargs = {"opc_retry_token": opc_retry_token} if opc_retry_token is not None else {}
     client = clients.get_recovery_client(region, request_id=telemetry._current_request_id())
-    response = client.create_protection_policy(details, **kwargs)
+    response = client.create_protection_policy(details, opc_retry_token=opc_retry_token)
     logger.info("Created protection policy %s in %s", response.data.id, compartment_id)
     return map_protection_policy(response.data)
 
@@ -130,7 +135,7 @@ def delete_protection_policy(
     region: Annotated[str | None, "OCI region for the request"] = None,
 ) -> dict[str, str]:
     _ocid(protection_policy_id, "protectionpolicy", "recoveryservicepolicy")
-    _ocid(expected_compartment_id, "compartment")
+    _ocid(expected_compartment_id, "compartment", "tenancy")
     _name(expected_display_name)
     client = clients.get_recovery_client(region, request_id=telemetry._current_request_id())
     return _delete_checked(
@@ -150,18 +155,20 @@ def delete_protection_policy(
 )
 @telemetry._tool_logger("create_recovery_service_subnet")
 def create_recovery_service_subnet(
-    compartment_id: Annotated[str, "Compartment OCID"],
+    compartment_id: Annotated[str, "Compartment or root tenancy OCID"],
     display_name: Annotated[str, "Name for the Recovery Service subnet"],
     vcn_id: Annotated[str, "VCN OCID; OCI allows one Recovery Service subnet per VCN"],
     subnets: Annotated[list[str], "One or more subnet OCIDs in the VCN"],
+    opc_retry_token: Annotated[str, "Caller-generated token; reuse for retries of this request"],
     nsg_ids: Annotated[list[str] | None, "Up to five network security group OCIDs"] = None,
     freeform_tags: Annotated[dict[str, str] | None, "Freeform resource tags"] = None,
     defined_tags: Annotated[dict[str, dict[str, Any]] | None, "Defined resource tags"] = None,
-    opc_retry_token: Annotated[str | None, "Stable token to safely retry this create request"] = None,
     region: Annotated[str | None, "OCI region for the request"] = None,
 ) -> RecoveryServiceSubnet:
-    _ocid(compartment_id, "compartment")
+    _ocid(compartment_id, "compartment", "tenancy")
     _name(display_name)
+    if not opc_retry_token or not opc_retry_token.strip():
+        raise ValueError("opc_retry_token must be a nonempty caller-generated token")
     _ocid(vcn_id, "vcn")
     if not subnets or len(subnets) != len(set(subnets)):
         raise ValueError("subnets must contain unique subnet OCIDs")
@@ -181,9 +188,8 @@ def create_recovery_service_subnet(
         freeform_tags=freeform_tags,
         defined_tags=defined_tags,
     )
-    kwargs = {"opc_retry_token": opc_retry_token} if opc_retry_token is not None else {}
     client = clients.get_recovery_client(region, request_id=telemetry._current_request_id())
-    response = client.create_recovery_service_subnet(details, **kwargs)
+    response = client.create_recovery_service_subnet(details, opc_retry_token=opc_retry_token)
     logger.info("Created Recovery Service subnet %s in %s", response.data.id, compartment_id)
     return map_recovery_service_subnet(response.data)
 
@@ -200,7 +206,7 @@ def delete_recovery_service_subnet(
     region: Annotated[str | None, "OCI region for the request"] = None,
 ) -> dict[str, str]:
     _ocid(recovery_service_subnet_id, "recoveryservicesubnet")
-    _ocid(expected_compartment_id, "compartment")
+    _ocid(expected_compartment_id, "compartment", "tenancy")
     _name(expected_display_name)
     client = clients.get_recovery_client(region, request_id=telemetry._current_request_id())
     return _delete_checked(

@@ -1,6 +1,6 @@
 # OCI Recovery Service MCP Server
 
-An Oracle Cloud Infrastructure (OCI) Model Context Protocol (MCP) server for read-oriented Autonomous Recovery Service and Database Service operations. It maps OCI SDK responses to Pydantic models suitable for MCP clients.
+An Oracle Cloud Infrastructure (OCI) Model Context Protocol (MCP) server for Autonomous Recovery Service and Database Service operations. It maps OCI SDK responses to Pydantic models suitable for MCP clients.
 
 ## What it provides
 
@@ -9,9 +9,10 @@ An Oracle Cloud Infrastructure (OCI) Model Context Protocol (MCP) server for rea
 - Query Recovery Service metrics, service limits, and tenancy region subscriptions.
 - Aggregate supported list and summary operations across a compartment subtree.
 - Provide non-destructive dashboard, Cloud Protect onboarding, and backup/recoverability diagnostic guidance.
+- Create and delete custom protection policies and Recovery Service subnets.
 - Run locally with OCI API-key or session-token authentication, or as a hosted HTTP service with OCI IAM (IDCS) OAuth sign-in.
 
-The server exposes 25 MCP tools. It does not create, update, or delete OCI resources.
+The server exposes 29 MCP tools. The four write tools manage protection policies and Recovery Service subnets. Protected database creation and deletion remain outside this server.
 
 ## Requirements
 
@@ -108,7 +109,7 @@ environment and runs its entry point.
 uvx oracle.oci-recovery-mcp-server
 ```
 
-To pin a version, use `uvx oracle.oci-recovery-mcp-server@3.0.0`.
+To pin a version, use `uvx oracle.oci-recovery-mcp-server@4.0.0`.
 
 ```json
 {
@@ -319,6 +320,12 @@ Most resource tools accept `region` where the OCI API supports it. The supported
 | Guidance | `oci_recovery_service_dashboard_prompt`, `onboard_database_to_recovery_service`, `diagnose_recovery_service_issue` |
 
 Use the MCP tool descriptions as the authoritative parameter reference. Some list tools can resolve a compartment display name; OCI resource retrieval tools require the corresponding OCID.
+
+### Resource management in 4.0.0
+
+`create_protection_policy` requires a compartment OCID, display name and backup retention period in days. `create_recovery_service_subnet` requires a compartment OCID, display name, VCN OCID and one or more subnet OCIDs. Both accept optional tags and an `opc_retry_token` that callers should reuse when retrying an uncertain create result. Policy creation does not configure retention lock; that irreversible setting is outside these tools.
+
+`delete_protection_policy` and `delete_recovery_service_subnet` require the resource OCID plus its expected display name and compartment OCID. Each reads the resource first and supplies its current ETag to OCI for a conditional delete. A changed target or missing ETag is rejected. OCI prevents deletion of a policy or subnet that a protected database depends on; the tools return `DELETE_REQUESTED` when OCI accepts the request, and the caller can use the corresponding get/list tool to watch the asynchronous lifecycle state. OCI IAM permissions on the configured credentials or HTTP caller govern access to these operations. Tool and OCI call audit events include request correlation IDs.
 
 ## Development and validation
 

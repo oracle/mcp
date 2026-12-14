@@ -2259,24 +2259,22 @@ class TestToolContract:
     """The tool surface a client sees before it calls anything."""
 
     @pytest.mark.asyncio
-    async def test_every_tool_declares_itself_read_only(self):
+    async def test_tool_annotations_match_effects(self):
         """
-        Every tool declares itself read-only, non-destructive and idempotent, and only
-        the guidance tools declare that they never reach the network.
-
-        The server's central claim -- that it never creates, updates or deletes an OCI
-        resource -- is only in the README otherwise, where a host cannot act on it.
+        Read tools and the four write tools advertise their different effects.
         """
         async with Client(mcp) as client:
             tools = await client.list_tools()
 
-        assert len(tools) == 25
+        assert len(tools) == 29
+        creates = {"create_protection_policy", "create_recovery_service_subnet"}
+        deletes = {"delete_protection_policy", "delete_recovery_service_subnet"}
         for tool in tools:
             annotations = tool.annotations
             assert annotations is not None, f"{tool.name} declares no annotations"
-            assert annotations.read_only_hint is True, tool.name
-            assert annotations.destructive_hint is False, tool.name
-            assert annotations.idempotent_hint is True, tool.name
+            assert annotations.read_only_hint is (tool.name not in creates | deletes), tool.name
+            assert annotations.destructive_hint is (tool.name in deletes), tool.name
+            assert annotations.idempotent_hint is (tool.name not in creates | deletes), tool.name
 
         # The guidance tools return static text and never reach the network.
         local = {

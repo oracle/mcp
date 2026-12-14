@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 4.0.0
+
+### Added
+
+- Add create and delete tools for custom protection policies and Recovery Service subnets. Delete tools verify the resource name and compartment and use the current ETag for conditional deletion.
+
+### Changed
+
+- The server now exposes 29 tools, including four write tools; OCI IAM permissions govern their use. Protected database writes remain out of scope.
+
 ## 3.2.0
 
 ### Changed

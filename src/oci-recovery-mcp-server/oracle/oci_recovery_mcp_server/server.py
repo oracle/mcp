@@ -5,12 +5,13 @@ https://oss.oracle.com/licenses/upl.
 """
 
 # Module overview:
-# This file chooses a transport and starts the server. The tools live in four
+# This file chooses a transport and starts the server. The tools live in five
 # families, and the OCI plumbing they share lives beside them:
 #
 # TOOL FAMILIES -- each registers its tools on import
 # - recovery_tools:  list/get for protected databases, protection policies, recovery
 #                    service subnets, backups, restore, metrics, limits and regions.
+# - write_tools:     create/delete protection policies and recovery service subnets.
 # - summarise_tools: the aggregating tools -- health, redo status, backup space used
 #                    and backup destinations.
 # - database_tools:  list/get for DB systems, DB homes and databases.
@@ -41,7 +42,7 @@ https://oss.oracle.com/licenses/upl.
 import os
 
 from . import __project__, __version__, auth, logging_setup
-from . import database_tools, prompt_tools, recovery_tools, summarise_tools  # noqa: F401
+from . import database_tools, prompt_tools, recovery_tools, summarise_tools, write_tools  # noqa: F401
 from .app import mcp
 from .logging_setup import logger
 

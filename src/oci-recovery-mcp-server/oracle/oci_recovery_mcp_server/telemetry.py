@@ -23,6 +23,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import oci
+
 from . import auth, logging_setup
 
 _MCP_OPC_REQUEST_ID_PREFIX = "rcvmcp"
@@ -83,6 +85,16 @@ def _create_target_metadata(values: Any) -> dict[str, str]:
         if isinstance(value, str):
             target[key] = value
     return target
+
+
+def _create_error_metadata(error: Exception) -> dict[str, Any]:
+    """Retain service diagnostics without a message that can echo request tags."""
+    details: dict[str, Any] = {"error_type": type(error).__name__}
+    if isinstance(error, oci.exceptions.ServiceError):
+        details["status"] = error.status
+        details["service_code"] = error.code
+        details["opc_request_id"] = error.request_id
+    return details
 
 
 def _marker_fragment(value: str, length: int) -> str:
@@ -326,6 +338,11 @@ def _wrap_oci_client(client: Any, *, request_id: str, client_name: str):
                     return resp
                 except Exception as e:
                     dur_ms = int((time.time() - start) * 1000)
+                    error_details = (
+                        _create_error_metadata(e)
+                        if name in _CREATE_OPERATIONS
+                        else {"error": str(e), "traceback": traceback.format_exc()}
+                    )
                     logging_setup._log_event(
                         "oci_call",
                         request_id=request_id,
@@ -335,8 +352,7 @@ def _wrap_oci_client(client: Any, *, request_id: str, client_name: str):
                             "client": client_name,
                             "method": name,
                             "duration_ms": dur_ms,
-                            "error": str(e),
-                            "traceback": traceback.format_exc(),
+                            **error_details,
                         },
                         level=logging.ERROR,
                     )
@@ -444,6 +460,11 @@ def _tool_logger(tool_name: str):
                 return out
             except Exception as e:
                 dur_ms = int((time.time() - start) * 1000)
+                error_details = (
+                    _create_error_metadata(e)
+                    if tool_name in _CREATE_OPERATIONS
+                    else {"error": str(e), "traceback": traceback.format_exc()}
+                )
                 logging_setup._log_event(
                     "tool_call",
                     request_id=request_id,
@@ -451,8 +472,7 @@ def _tool_logger(tool_name: str):
                     phase="error",
                     payload={
                         "duration_ms": dur_ms,
-                        "error": str(e),
-                        "traceback": traceback.format_exc(),
+                        **error_details,
                     },
                     level=logging.ERROR,
                 )

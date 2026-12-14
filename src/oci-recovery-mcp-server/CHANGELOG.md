@@ -11,12 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add create and delete tools for custom protection policies and Recovery Service subnets, including root-tenancy compartments. Create tools require a caller-generated retry token. Delete tools verify the resource name and compartment, use the current ETag, and return OCI work request IDs when supplied.
+- Add create and delete tools for custom protection policies and Recovery Service subnets, including root-tenancy compartments. Create tools require a caller-generated retry token and policy retention of 14–95 days. Delete tools verify the resource name and compartment, use the current ETag, and return OCI work request IDs when supplied.
 
 ### Changed
 
 - The server now exposes 29 tools, including four write tools; OCI IAM permissions govern their use. Protected database writes remain out of scope.
-- Default create audit records omit tag values and raw request bodies.
+- Default create audit records omit tag values, raw request bodies and raw error messages.
 
 ## 3.2.0
 

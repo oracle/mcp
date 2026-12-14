@@ -117,6 +117,8 @@ def test_create_recovery_service_subnet_passes_sdk_details_and_returns_model(
         lambda: write_tools.create_protection_policy("bad", "name", 14, "token"),
         lambda: write_tools.create_protection_policy(COMPARTMENT, " ", 14, "token"),
         lambda: write_tools.create_protection_policy(COMPARTMENT, "name", 0, "token"),
+        lambda: write_tools.create_protection_policy(COMPARTMENT, "name", 13, "token"),
+        lambda: write_tools.create_protection_policy(COMPARTMENT, "name", 96, "token"),
         lambda: write_tools.create_protection_policy(COMPARTMENT, "name", 14, " "),
         lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", "bad", [SUBNET], "token"),
         lambda: write_tools.create_recovery_service_subnet(COMPARTMENT, "name", VCN, [], "token"),
@@ -331,8 +333,13 @@ def test_create_audit_logs_omit_tags_and_raw_body(tool_name, recovery_client, mo
         recovery_client.create_recovery_service_subnet.return_value = SimpleNamespace(
             data=oci.recovery.models.RecoveryServiceSubnet(id=RSS, compartment_id=COMPARTMENT)
         )
-    wrapped = telemetry._wrap_oci_client(recovery_client, request_id="audit-request", client_name="recovery")
-    monkeypatch.setattr(clients, "get_recovery_client", lambda *a, **kw: wrapped)
+    monkeypatch.setattr(
+        clients,
+        "get_recovery_client",
+        lambda *a, **kw: telemetry._wrap_oci_client(
+            recovery_client, request_id=kw["request_id"], client_name="recovery"
+        ),
+    )
     with caplog.at_level(logging.INFO, logger=logging_setup.logger.name):
         if tool_name == "create_protection_policy":
             write_tools.create_protection_policy(
@@ -356,11 +363,51 @@ def test_create_audit_logs_omit_tags_and_raw_body(tool_name, recovery_client, mo
     records = [json.loads(record.message) for record in caplog.records if record.message.startswith("{")]
     starts = [record for record in records if record["phase"] == "start"]
     assert {record["event"] for record in starts} == {"tool_call", "oci_call"}
-    assert all(record["request_id"] for record in starts)
+    assert len({record["request_id"] for record in starts}) == 1
     assert all(record["payload"]["target"]["compartment_id"] == COMPARTMENT for record in starts)
     assert all("args" not in record["payload"] and "kwargs" not in record["payload"] for record in starts)
     assert sentinel not in "\n".join(record.message for record in caplog.records)
     assert "retry-token" not in "\n".join(record.message for record in caplog.records)
+
+
+@pytest.mark.parametrize("tool_name", ["create_protection_policy", "create_recovery_service_subnet"])
+def test_create_error_audit_omits_echoed_tag(tool_name, recovery_client, monkeypatch, caplog):
+    sentinel = "synthetic-sensitive-tag-value"
+    service_error = oci.exceptions.ServiceError(
+        status=400,
+        code="InvalidParameter",
+        headers={"opc-request-id": "service-request-123"},
+        message=f"Rejected tag {sentinel}",
+    )
+    getattr(recovery_client, tool_name).side_effect = service_error
+    monkeypatch.setattr(
+        clients,
+        "get_recovery_client",
+        lambda *a, **kw: telemetry._wrap_oci_client(
+            recovery_client, request_id=kw["request_id"], client_name="recovery"
+        ),
+    )
+    with caplog.at_level(logging.INFO, logger=logging_setup.logger.name):
+        with pytest.raises(oci.exceptions.ServiceError):
+            if tool_name == "create_protection_policy":
+                write_tools.create_protection_policy(
+                    COMPARTMENT, "policy", 14, "retry-token", freeform_tags={"purpose": sentinel}
+                )
+            else:
+                write_tools.create_recovery_service_subnet(
+                    COMPARTMENT, "rss", VCN, [SUBNET], "retry-token", freeform_tags={"purpose": sentinel}
+                )
+    records = [json.loads(record.message) for record in caplog.records if record.message.startswith("{")]
+    errors = [record for record in records if record["phase"] == "error"]
+    assert {record["event"] for record in errors} == {"tool_call", "oci_call"}
+    assert len({record["request_id"] for record in errors}) == 1
+    for record in errors:
+        payload = record["payload"]
+        assert payload["status"] == 400
+        assert payload["service_code"] == "InvalidParameter"
+        assert payload["opc_request_id"] == "service-request-123"
+        assert "error" not in payload and "traceback" not in payload
+    assert sentinel not in "\n".join(record.message for record in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -377,9 +424,41 @@ async def test_write_tools_are_registered_with_protocol_schemas(recovery_client)
         tools["create_protection_policy"].input_schema["required"]
     )
     assert "opc_retry_token" in tools["create_recovery_service_subnet"].input_schema["required"]
+    retention = tools["create_protection_policy"].input_schema["properties"]["backup_retention_period_in_days"]
+    assert retention["minimum"] == 14
+    assert retention["maximum"] == 95
     assert {"expected_display_name", "expected_compartment_id"} <= set(
         tools["delete_recovery_service_subnet"].input_schema["required"]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("days,valid", [(13, False), (14, True), (95, True), (96, False)])
+async def test_policy_retention_bounds_are_enforced_before_oci(days, valid, recovery_client):
+    recovery_client.create_protection_policy.return_value = SimpleNamespace(
+        data=oci.recovery.models.ProtectionPolicy(
+            id=POLICY,
+            compartment_id=COMPARTMENT,
+            display_name="policy",
+            backup_retention_period_in_days=days,
+        )
+    )
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "create_protection_policy",
+            {
+                "compartment_id": COMPARTMENT,
+                "display_name": "policy",
+                "backup_retention_period_in_days": days,
+                "opc_retry_token": "stable-token",
+            },
+            raise_on_error=False,
+        )
+    assert result.is_error is not valid
+    if valid:
+        assert recovery_client.create_protection_policy.call_args.args[0].backup_retention_period_in_days == days
+    else:
+        recovery_client.create_protection_policy.assert_not_called()
 
 
 @pytest.mark.asyncio

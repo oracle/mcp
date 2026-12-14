@@ -9,6 +9,7 @@ Create and delete the two Recovery Service setup resources.
 from typing import Annotated, Any
 
 import oci
+from pydantic import Field
 
 from . import clients, telemetry
 from .app import mcp
@@ -94,7 +95,9 @@ def _delete_checked(
 def create_protection_policy(
     compartment_id: Annotated[str, "Compartment or root tenancy OCID"],
     display_name: Annotated[str, "Name for the new custom policy"],
-    backup_retention_period_in_days: Annotated[int, "Positive number of days to retain backups"],
+    backup_retention_period_in_days: Annotated[
+        int, Field(ge=14, le=95, description="Days to retain backups (14–95)")
+    ],
     opc_retry_token: Annotated[str, "Caller-generated token; reuse for retries of this request"],
     must_enforce_cloud_locality: Annotated[
         bool | None, "Require backup storage in the database's cloud locality"
@@ -107,8 +110,8 @@ def create_protection_policy(
     _name(display_name)
     if not opc_retry_token or not opc_retry_token.strip():
         raise ValueError("opc_retry_token must be a nonempty caller-generated token")
-    if backup_retention_period_in_days <= 0:
-        raise ValueError("backup_retention_period_in_days must be positive")
+    if not 14 <= backup_retention_period_in_days <= 95:
+        raise ValueError("backup_retention_period_in_days must be between 14 and 95")
     details = oci.recovery.models.CreateProtectionPolicyDetails(
         compartment_id=compartment_id,
         display_name=display_name,

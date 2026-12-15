@@ -166,18 +166,6 @@ class TestGoldenGateTools(unittest.TestCase):
             m.assert_called_once_with(server.api.get_replicat_status("R1"))
             self._assert_json(out, {"ok": True})
 
-    def test_create_connection(self):
-        with patch.object(server.client, "post", return_value={"ok": True}) as m:
-            out = server.create_connection("conn", "user", "pwd", "OracleGoldenGate")
-            self.assertEqual(m.call_args.args[0], server.api.create_connection("OracleGoldenGate", "conn", "user", "pwd"))
-            self._assert_json(out, {"ok": True})
-
-    def test_create_connection_defaults_domain(self):
-        with patch.object(server.client, "post", return_value={"ok": True}) as m:
-            out = server.create_connection("conn", "user", "pwd", " ")
-            self.assertEqual(m.call_args.args[0], server.api.create_connection(server.DEFAULT_DOMAIN, "conn", "user", "pwd"))
-            self._assert_json(out, {"ok": True})
-
     def test_add_trandata_schema_and_table_payloads(self):
         with patch.object(server.client, "post", return_value={"ok": True}) as m:
             out = server.add_trandata_schema("D", "C", "HR")

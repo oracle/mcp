@@ -28,7 +28,7 @@ from pydantic.fields import FieldInfo
 
 from . import api
 from .config import read_config
-from .consts import DEFAULT_DOMAIN, PROCESS_NAME_PATTERN, SERVER_NAME, TRAIL_NAME_PATTERN
+from .consts import PROCESS_NAME_PATTERN, SERVER_NAME, TRAIL_NAME_PATTERN
 from .extract_config import build_advanced_extract_parameters
 from .http_client import GoldenGateHttpError, HttpClient
 from .map_statement import build_map_statement, normalize_map_statement
@@ -335,22 +335,6 @@ def get_replicat_status(
 ) -> str:
     """Return the status of a given Replicat in OCI GoldenGate deployment."""
     return _ok(client.get(api.get_replicat_status(replicatName)))
-
-
-@_tool(annotations=WRITE_ANNOTATIONS, description="Create a new alias or connection in the GoldenGate credential store. If no domain is provided, defaults to OracleGoldenGate.")
-def create_connection(
-    connection: str = Field(..., description="Connection/alias name in GoldenGate credential store"),
-    userid: str = Field(..., description="Database user identifier"),
-    connectionPassword: str = Field(..., description="Password for the provided database userid"),
-    domain: str | None = Field(None, description="GoldenGate domain; defaults to OracleGoldenGate when omitted"),
-) -> str:
-    """Create a new alias or connection in the GoldenGate credential store. If no domain is provided, defaults to OracleGoldenGate."""
-    resolved_domain = domain.strip() if domain and domain.strip() else DEFAULT_DOMAIN
-    data = client.post(
-        api.create_connection(resolved_domain, connection, userid, connectionPassword),
-        {"userid": userid, "password": connectionPassword},
-    )
-    return _ok(data)
 
 
 @_tool(annotations=WRITE_ANNOTATIONS, description="Add TRANDATA at schema level for a given connection. Manage Supplemental Logging for Database Schemas.")

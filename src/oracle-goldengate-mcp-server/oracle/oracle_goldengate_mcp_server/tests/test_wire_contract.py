@@ -41,7 +41,6 @@ async def test_tool_catalog_preserves_names_and_contracts(mcp_client):
     assert tools.keys() == {
         "add_trandata_schema",
         "add_trandata_table",
-        "create_connection",
         "create_data_stream",
         "create_distribution_path",
         "create_extract",
@@ -94,6 +93,17 @@ async def test_tool_catalog_preserves_names_and_contracts(mcp_client):
     begin = create_extract["properties"]["begin"]
     assert begin["default"] is None
     assert {"type": "null"} in begin["anyOf"]
+
+
+@pytest.mark.asyncio
+async def test_removed_connection_tool_fails_before_backend_request(mcp_client, server, monkeypatch):
+    def request(*args, **kwargs):
+        pytest.fail("The removed MCP tool must not contact GoldenGate")
+
+    monkeypatch.setattr(server.client.session, "request", request)
+    result = await mcp_client.call_tool_mcp("create_connection", {})
+    assert result.is_error
+    assert "unknown tool" in result.content[0].text.lower()
 
 
 @pytest.mark.asyncio

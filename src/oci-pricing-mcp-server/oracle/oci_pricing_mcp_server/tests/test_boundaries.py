@@ -223,6 +223,38 @@ def test_search_require_priced_caps_sku_lookups_and_flags_incomplete(monkeypatch
     assert result["incompleteReason"] == "lookup-budget-exhausted"
 
 
+def test_search_require_priced_ignores_prices_without_a_currency(monkeypatch):
+    # P00 has a positive price with no currencyCode: simplify() labels it USD for display,
+    # but it must not take a result slot before the explicitly priced P01.
+    items = _priced_listing([(None, 10), ("USD", 10)])
+    detail_lookups = _serve_listing(monkeypatch, items)
+
+    result = _search(limit=1)
+
+    assert [item["partNumber"] for item in result["items"]] == ["P01"]
+    assert detail_lookups == ["P00", "P01"]
+
+
+def test_search_require_priced_only_collects_the_lookup_budget_plus_one(monkeypatch):
+    # A huge listing must not be deduplicated/simplified in full before the SKU lookups.
+    items = _priced_listing([("USD", 10)] * 5000)
+    _serve_listing(monkeypatch, items)
+    seen: list[int] = []
+    original = server.search_items
+
+    def search_items(items, query, limit=12, prefer_currency=None):
+        seen.append(limit)
+        return original(items, query, limit, prefer_currency=prefer_currency)
+
+    monkeypatch.setattr(server, "search_items", search_items)
+
+    result = _search(limit=1)
+
+    assert seen == [1 * server.REQUIRE_PRICED_LOOKUP_FACTOR + 1]
+    assert result["returned"] == 1
+    assert "incomplete" not in result
+
+
 def test_search_keeps_collected_prices_when_a_sku_lookup_fails(monkeypatch):
     items = _priced_listing([("USD", 10)] * 6)
     detail_lookups = _serve_listing(monkeypatch, items, fail_part_number="P02")

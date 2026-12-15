@@ -9,6 +9,7 @@ Each registered tool handler is a callable endpoint used by MCP clients.
 """
 
 import json
+import logging
 import os
 import sys
 import traceback
@@ -47,6 +48,14 @@ from .process_safety import ensure_generic_start_allowed, validate_initial_load_
 from .replicat_config import build_advanced_replicat_parameters
 from .security import redact_text, sanitize_data
 from .table_statement import add_as_of_scn_to_table_statements, build_table_statement, normalize_table_statement
+
+
+def _omit_tool_argument_log(record: logging.LogRecord) -> bool:
+    # FastMCP 4.2.2 logs the raw arguments before checking if the tool exists.
+    return "Handler called: call_tool " not in str(record.msg)
+
+
+logging.getLogger("fastmcp.server.mixins.mcp_operations").addFilter(_omit_tool_argument_log)
 
 cfg = read_config()
 client = HttpClient(cfg)

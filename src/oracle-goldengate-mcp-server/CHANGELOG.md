@@ -6,6 +6,10 @@
 
 - Remove the `create_connection` MCP tool. Provision database connections through GoldenGate administration and use `list_connections` to discover existing aliases.
 
+### Security
+
+- Omit raw MCP tool arguments from FastMCP debug logs, including arguments to retired tools.
+
 ## 2.0.0
 
 ### Breaking Changes

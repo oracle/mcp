@@ -6,6 +6,7 @@ https://oss.oracle.com/licenses/upl.
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from types import SimpleNamespace
@@ -96,14 +97,33 @@ async def test_tool_catalog_preserves_names_and_contracts(mcp_client):
 
 
 @pytest.mark.asyncio
-async def test_removed_connection_tool_fails_before_backend_request(mcp_client, server, monkeypatch):
+async def test_removed_connection_tool_rejects_legacy_arguments_without_logging_them(
+    mcp_client, server, monkeypatch, caplog, capsys
+):
     def request(*args, **kwargs):
         pytest.fail("The removed MCP tool must not contact GoldenGate")
 
     monkeypatch.setattr(server.client.session, "request", request)
-    result = await mcp_client.call_tool_mcp("create_connection", {})
+    credential = "synthetic-connection-password-for-log-test"
+    logger = logging.getLogger("fastmcp.server.mixins.mcp_operations")
+    # Capture the originating logger because FastMCP configures its own handlers.
+    monkeypatch.setattr(logger, "handlers", [*logger.handlers, caplog.handler])
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        await mcp_client.list_tools()
+        result = await mcp_client.call_tool_mcp(
+            "create_connection",
+            {"connection": "legacy_alias", "userid": "test-user", "connectionPassword": credential},
+        )
+
+    assert "Handler called: list_tools" in caplog.text
     assert result.is_error
     assert "unknown tool" in result.content[0].text.lower()
+    assert credential not in result.model_dump_json()
+    assert credential not in caplog.text
+    assert "Handler called: call_tool" not in caplog.text
+    output = capsys.readouterr()
+    assert credential not in output.out
+    assert credential not in output.err
 
 
 @pytest.mark.asyncio

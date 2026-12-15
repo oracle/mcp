@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The server now exposes 29 tools, including four write tools; OCI IAM permissions govern their use. Protected database writes remain out of scope.
 - Default create audit records and OCI create errors returned to callers omit tag values, raw request bodies and raw error messages.
+- Delete tools disable automatic SDK retries and report unknown outcomes after transport failures. Invalidated create retry tokens now receive guidance to check the original resource before using a fresh token.
 
 ## 3.2.0
 

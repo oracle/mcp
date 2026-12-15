@@ -479,10 +479,17 @@ def _tool_logger(tool_name: str):
                 )
                 if tool_name in _CREATE_OPERATIONS and isinstance(e, oci.exceptions.ServiceError):
                     details = _create_error_metadata(e)
+                    if e.code == "InvalidatedRetryToken":
+                        retry_guidance = (
+                            "Check whether the original create took effect. "
+                            "Use a fresh opc_retry_token only if another create is needed."
+                        )
+                    else:
+                        retry_guidance = "Reuse the same opc_retry_token if retrying."
                     raise ToolError(
                         f"OCI {tool_name} failed (status {details['status']}, "
                         f"code {details['service_code']}, request ID {details['opc_request_id']}). "
-                        "Reuse the same opc_retry_token if retrying."
+                        f"{retry_guidance}"
                     ) from None
                 raise
             finally:

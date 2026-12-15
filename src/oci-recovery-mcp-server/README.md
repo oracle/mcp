@@ -327,7 +327,9 @@ Use the MCP tool descriptions as the authoritative parameter reference. Some lis
 
 `delete_protection_policy` and `delete_recovery_service_subnet` require the resource OCID plus its expected display name and compartment or root tenancy OCID. Each reads the resource first and supplies its current ETag to OCI for a conditional delete. A changed target or missing ETag is rejected. OCI prevents deletion of a policy or subnet that a protected database depends on; the tools return `DELETE_REQUESTED` when OCI accepts the request and include `work_request_id` when OCI supplies one. The caller can use the work request ID or the corresponding get/list tool to watch the asynchronous lifecycle state. OCI IAM permissions on the configured credentials or HTTP caller govern access to these operations. Tool and OCI call audit events include request correlation IDs; default create audit events omit tag values, request bodies and raw error messages.
 
-On an OCI create failure, the tool returns the service status, code and request ID without echoing the service's raw error message. Reuse the same `opc_retry_token` if retrying after an uncertain result.
+The delete tools disable automatic SDK retries. If OCI does not return a response because of a timeout or connection failure, they return `DELETE_OUTCOME_UNKNOWN` with the resource OCID. Check the resource with OCI get/list before deciding whether another delete is needed.
+
+On an OCI create failure, the tool returns the service status, code and request ID without echoing the service's raw error message. Reuse the same `opc_retry_token` if retrying after an uncertain result. For `InvalidatedRetryToken`, check whether the original create took effect and use a fresh token only if another create is needed.
 
 ## Development and validation
 

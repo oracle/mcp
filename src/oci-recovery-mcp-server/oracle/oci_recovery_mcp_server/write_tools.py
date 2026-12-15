@@ -73,7 +73,21 @@ def _delete_checked(
     etag = (response.headers or {}).get("etag")
     if not etag:
         raise ValueError("OCI did not return an ETag; refusing an unconditional delete")
-    delete_response = getattr(client, delete_method)(**{id_parameter: resource_id, "if_match": etag})
+    try:
+        delete_response = getattr(client, delete_method)(
+            **{
+                id_parameter: resource_id,
+                "if_match": etag,
+                "retry_strategy": oci.retry.NoneRetryStrategy(),
+            }
+        )
+    except (TimeoutError, oci.exceptions.RequestException, oci.exceptions.ConnectTimeout):
+        logger.warning("Delete outcome unknown for %s in %s", resource_id, expected_compartment_id)
+        return {
+            "id": resource_id,
+            "status": "DELETE_OUTCOME_UNKNOWN",
+            "message": "OCI did not confirm the delete. Check the resource state before another delete.",
+        }
     logger.info(
         "Requested %s deletion for %s in %s",
         delete_method,
@@ -98,7 +112,7 @@ def create_protection_policy(
     backup_retention_period_in_days: Annotated[
         int, Field(ge=14, le=95, description="Days to retain backups (14–95)")
     ],
-    opc_retry_token: Annotated[str, "Caller-generated token; reuse for retries of this request"],
+    opc_retry_token: Annotated[str, "Caller-generated token; reuse for uncertain retries unless invalidated"],
     must_enforce_cloud_locality: Annotated[
         bool | None, "Require backup storage in the database's cloud locality"
     ] = None,
@@ -162,7 +176,7 @@ def create_recovery_service_subnet(
     display_name: Annotated[str, "Name for the Recovery Service subnet"],
     vcn_id: Annotated[str, "VCN OCID; OCI allows one Recovery Service subnet per VCN"],
     subnets: Annotated[list[str], "One or more subnet OCIDs in the VCN"],
-    opc_retry_token: Annotated[str, "Caller-generated token; reuse for retries of this request"],
+    opc_retry_token: Annotated[str, "Caller-generated token; reuse for uncertain retries unless invalidated"],
     nsg_ids: Annotated[list[str] | None, "Up to five network security group OCIDs"] = None,
     freeform_tags: Annotated[dict[str, str] | None, "Freeform resource tags"] = None,
     defined_tags: Annotated[dict[str, dict[str, Any]] | None, "Defined resource tags"] = None,

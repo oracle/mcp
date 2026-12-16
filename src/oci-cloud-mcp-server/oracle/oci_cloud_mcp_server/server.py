@@ -1364,6 +1364,22 @@ def invoke_oci_api(
         validated_class = _get_client_class(client_fqn)
         validated_method = _resolve_public_client_method(validated_class, client_fqn, operation)
 
+        _, doc = _inspect_method(validated_method)
+        lifecycle = _operation_info(validated_class, operation, doc).get("lifecycle", {})
+        if lifecycle.get("status") == "retired":
+            message = f"{operation} was retired on {lifecycle['retirement_date']}."
+            if replacement := lifecycle.get("replacement_operation"):
+                message += f" Use describe_oci_operation for {replacement} to build its batch request."
+            else:
+                message += " No direct replacement is known. Check list_client_operations for alternatives."
+            return {
+                "client": client_fqn,
+                "operation": operation,
+                "params": params or {},
+                "error": message,
+                "lifecycle": lifecycle,
+            }
+
         input_params = params or {}
         _validate_model_hints(input_params, _import_models_module_from_client_fqn(client_fqn))
         typed_params = _coerce_params_to_method_types(client_fqn, validated_method, input_params)

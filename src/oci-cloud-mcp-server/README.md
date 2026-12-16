@@ -129,6 +129,8 @@ This is the fastest way to learn:
 
 ### invoke_oci_api
 
+Confirmed retired operations return an error and lifecycle metadata before Cloud constructs an OCI client. Deprecated methods remain callable unless their retirement is confirmed.
+
 - client_fqn: Fully-qualified client class name, e.g. `oci.core.ComputeClient`
 - operation: Client method/operation, e.g. `list_instances`, `get_instance`, `launch_instance`, etc.
 - params: JSON object of keyword arguments as expected by the SDK method (snake_case). These are the same kwargs you would pass in the OCI Python SDK. The server automatically paginates supported collection responses when the SDK operation declares continuation arguments; `list_` and `summarize_` names alone do not enable pagination.

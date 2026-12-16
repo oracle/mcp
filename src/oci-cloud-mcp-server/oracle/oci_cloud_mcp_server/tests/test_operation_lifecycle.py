@@ -56,6 +56,7 @@ def test_deprecation_is_not_retirement(monkeypatch):
     class ExampleClient:
         def list_items(self):
             """**Deprecated**: Use list_current_items instead."""
+            return ["item"]
 
         def list_current_items(self):
             """List current items."""
@@ -64,7 +65,23 @@ def test_deprecation_is_not_retirement(monkeypatch):
             """List records with a deprecated attribute."""
 
     monkeypatch.setattr(server, "_get_client_class", lambda name: ExampleClient)
+    monkeypatch.setattr(server, "_import_client", lambda name: ExampleClient())
+    monkeypatch.setattr(server, "_import_models_module_from_client_fqn", lambda name: None)
+    assert server.invoke_oci_api("oci.example.ExampleClient", "list_items", result_mode="full")["data"] == [
+        "item"
+    ]
     matches = server.find_oci_api("list items", "oci.example.ExampleClient")["matches"]
     assert matches[0]["operation"] == "list_current_items"
     assert matches[1]["lifecycle"] == {"status": "deprecated"}
     assert "lifecycle" not in server.find_oci_api("list other", "oci.example.ExampleClient")["matches"][0]
+
+
+@pytest.mark.parametrize("client", RETIRED)
+def test_retired_invocation_stops_before_client_creation(client, monkeypatch):
+    monkeypatch.setattr(server, "_import_client", lambda name: pytest.fail("constructed a client"))
+    for name in RETIRED[client]:
+        result = server.invoke_oci_api(client, name)
+        assert "retired" in result["error"]
+        assert result["lifecycle"]["status"] == "retired"
+        if client == LANGUAGE:
+            assert f"batch_{name}" in result["error"]

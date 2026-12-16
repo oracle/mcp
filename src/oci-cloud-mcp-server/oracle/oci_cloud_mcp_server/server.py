@@ -444,8 +444,12 @@ def _operation_info(cls: type, name: str, doc: str) -> Dict[str, Any]:
     return info
 
 
+def _split_query_tokens(text: str) -> List[str]:
+    return [token for token in re.split(r"[\s._/-]+", text.lower().strip()) if token]
+
+
 def _normalized_query_tokens(text: str) -> List[str]:
-    raw_tokens = [token for token in re.split(r"[\s._/-]+", text.lower().strip()) if token]
+    raw_tokens = _split_query_tokens(text)
     return [token for token in raw_tokens if token not in _SEARCH_QUERY_STOPWORDS] or raw_tokens
 
 
@@ -1254,7 +1258,7 @@ def _search_operations(
     normalized = " ".join(tokens)
     # Match a full SDK name without dropping stopwords from resource names.
     literal = query.strip().lower()
-    requested = "_".join(literal.split())
+    requested = "_".join(_split_query_tokens(query))
     matches = []
     retirement = None
     replacement = None

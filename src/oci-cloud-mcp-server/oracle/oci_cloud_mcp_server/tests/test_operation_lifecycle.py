@@ -194,3 +194,25 @@ def test_keyword_search_does_not_assume_batch_is_a_replacement(monkeypatch):
     assert [m["operation"] for m in matches] == [m["name"] for m in listed]
     assert matches[0]["operation"] == "detect_text_entities"
     assert matches[0]["lifecycle"] == {"status": "deprecated"}
+
+
+@pytest.mark.parametrize("separator", ["-", ".", "/", " ", "_", " -/ "])
+def test_retirement_guidance_uses_search_separators(separator):
+    for client, name in [(LANGUAGE, "detect_language_entities"), (OPSI, "summarize_sql_statistics")]:
+        query = name.replace("_", separator)
+        found = server.find_oci_api(query, client, limit=1)
+        listed = server.list_client_operations(client, query=query, limit=1)
+        expected = ["batch_detect_language_entities"] if client == LANGUAGE else []
+        assert [m["operation"] for m in found["matches"]] == expected
+        assert [m["name"] for m in listed["operations"]] == expected
+        assert (
+            found["lifecycle"]
+            == listed["lifecycle"]
+            == server.describe_oci_operation(client, name)["lifecycle"]
+        )
+
+
+def test_retirement_lookup_does_not_discard_words_in_a_query():
+    query = "detect-cloud-language-entities"
+    assert "lifecycle" not in server.find_oci_api(query, LANGUAGE, limit=1)
+    assert "lifecycle" not in server.list_client_operations(LANGUAGE, query=query, limit=1)

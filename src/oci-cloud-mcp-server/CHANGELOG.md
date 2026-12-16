@@ -17,7 +17,8 @@
 ### Fixed
 
 - Preserve the latest request ID and status metadata when shaping a response fails, including during pagination.
-- Keep exact matches first and rank keyword matches by relevance regardless of deprecation. Searches for hidden retired methods return retirement details and only verified replacements. Typo suggestions exclude retired methods.
+- Keep exact matches first and rank keyword matches by relevance regardless of deprecation. Typo suggestions exclude retired methods.
+- Recognize hidden retired method names separated by spaces, underscores, hyphens, dots or slashes. Both discovery tools return retirement details and only verified replacements.
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 

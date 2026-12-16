@@ -424,6 +424,36 @@ _RETIREMENT_NOTICE = re.compile(
     r"(?: (?:as of |on )?(?P<date>.+))?",
     re.IGNORECASE,
 )
+_ENGLISH_MONTHS = {
+    spelling: number
+    for number, month in enumerate(
+        "january february march april may june july august september october november december".split(), 1
+    )
+    for spelling in (month, month[:3])
+}
+
+
+def _parse_retirement_date(text: str) -> datetime:
+    # SDK date names are English regardless of the host's LC_TIME setting.
+    text = re.sub(r"(?<=[0-9])(?:st|nd|rd|th)\b", "", text.lower())
+    hour = minute = second = 0
+    if match := re.fullmatch(r"([a-z]+) (\d{1,2}), (\d{4})", text):
+        month, day, year = match.groups()
+    elif match := re.fullmatch(r"(\d{1,2}) ([a-z]{3}) (\d{4})", text):
+        day, month, year = match.groups()
+    elif match := re.fullmatch(
+        r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday), "
+        r"(\d{1,2}) ([a-z]{3}) (\d{4}) (\d{1,2}:\d{1,2}:\d{1,2}) gmt",
+        text,
+    ):
+        day, month, year, clock = match.groups()
+        hour, minute, second = map(int, clock.split(":"))
+    else:
+        return datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=UTC)
+
+    if month not in _ENGLISH_MONTHS:
+        raise ValueError("Unknown month in SDK retirement notice")
+    return datetime(int(year), _ENGLISH_MONTHS[month], int(day), hour, minute, second, tzinfo=UTC)
 
 
 def _retirement_notice(summary: str) -> Dict[str, str]:
@@ -436,17 +466,14 @@ def _retirement_notice(summary: str) -> Dict[str, str]:
     if not date_text:
         return {} if match["notice"].lower() == "will be retired" else {"status": "retired"}
 
-    date_text = re.sub(r"(?<=[0-9])(?:st|nd|rd|th)\b", "", date_text, flags=re.IGNORECASE)
-    for fmt in ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%d %b %Y", "%A, %d %b %Y %H:%M:%S GMT"):
-        try:
-            retirement = datetime.strptime(date_text, fmt).replace(tzinfo=UTC)
-        except ValueError:
-            continue
-        return {
-            "status": "retired" if retirement <= datetime.now(UTC) else "deprecated",
-            "retirement_date": retirement.date().isoformat(),
-        }
-    return {}
+    try:
+        retirement = _parse_retirement_date(date_text)
+    except ValueError:
+        return {}
+    return {
+        "status": "retired" if retirement <= datetime.now(UTC) else "deprecated",
+        "retirement_date": retirement.date().isoformat(),
+    }
 
 
 def _operation_info(cls: type, name: str, doc: str) -> Dict[str, Any]:

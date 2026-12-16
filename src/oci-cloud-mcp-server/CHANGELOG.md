@@ -9,7 +9,7 @@
 
 ### Changed
 
-- Hide retired Operations Insights and AI Language methods from discovery by default. Use `list_client_operations(include_retired=true)` or `describe_oci_operation` to inspect retirement dates and available batch replacements.
+- Hide retired Operations Insights and AI Language methods from discovery by default, regardless of the host's time locale. Use `list_client_operations(include_retired=true)` or `describe_oci_operation` to inspect retirement dates and available batch replacements.
 
 ### Fixed
 

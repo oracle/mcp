@@ -32,7 +32,19 @@ RETIRED = {
 
 
 @pytest.mark.parametrize("client", RETIRED)
-def test_retired_discovery(client):
+@pytest.mark.parametrize("non_english_locale", [False, True])
+def test_retired_discovery(client, non_english_locale, monkeypatch):
+    if non_english_locale:
+        # Simulate LC_TIME rejecting English names without changing the process locale.
+        class LocalizedDatetime(server.datetime):
+            @classmethod
+            def strptime(cls, date_string, format):
+                if any(token in format for token in ("%A", "%a", "%B", "%b")):
+                    raise ValueError("English date names unavailable")
+                return super().strptime(date_string, format)
+
+        monkeypatch.setattr(server, "datetime", LocalizedDatetime)
+
     visible = server.list_client_operations(client)["operations"]
     assert RETIRED[client].isdisjoint(entry["name"] for entry in visible)
     all_operations = server.list_client_operations(client, include_retired=True)["operations"]
@@ -53,7 +65,12 @@ def test_retired_discovery(client):
                 == replacement
             )
         assert server.describe_oci_operation(client, name)["lifecycle"] == entry["lifecycle"] == expected
-        assert name not in {match["operation"] for match in server.find_oci_api(name, client)["matches"]}
+        search = server.find_oci_api(name, client)
+        filtered = server.list_client_operations(client, query=name, limit=1)
+        assert search["lifecycle"] == filtered["lifecycle"] == expected
+        replacements = [expected["replacement_operation"]] if client == LANGUAGE else []
+        assert [match["operation"] for match in search["matches"]] == replacements
+        assert [op["name"] for op in filtered["operations"]] == replacements
 
 
 def test_deprecation_is_not_retirement(monkeypatch):
@@ -160,6 +177,12 @@ def test_advisory_preserves_sdk_and_projection_errors(monkeypatch, sdk_failure):
         ("This API is no longer functional.", "retired"),
         ("This operation was retired on 2023-10-10.", "retired"),
         ("This API will be retired on October 10, 2023.", "retired"),
+        ("This API was retired on Feb 29th, 2024.", "retired"),
+        ("This API was retired on 29 FEB 2024.", "retired"),
+        ("This API was retired on Tuesday, 10 Oct 2999 00:00:00 GMT.", "deprecated"),
+        ("This API was retired on February 29, 2023.", None),
+        ("This API was retired on Mayhem 31, 2025.", None),
+        ("This API was retired on Tuesday, 10 Oct 2023 25:00:00 GMT.", None),
         ("This API will be retired on 2999-10-10.", "deprecated"),
         ("This API will be retired on 2023-02-31.", None),
         ("This API may be retired.", None),

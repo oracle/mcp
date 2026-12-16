@@ -6,6 +6,10 @@
 
 - `invoke_oci_api` now returns available HTTP status, work request ID, Location and Retry-After values in `result_meta`, including status links for IoT raw commands.
 
+### Changed
+
+- Hide retired Operations Insights and AI Language methods from discovery by default. Use `list_client_operations(include_retired=true)` or `describe_oci_operation` to inspect retirement dates and available batch replacements.
+
 ### Fixed
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.

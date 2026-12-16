@@ -90,6 +90,12 @@ Response (shape):
 }
 ```
 
+### Retired and deprecated operations
+
+`find_oci_api` and `list_client_operations` hide the seven retired Operations Insights SQL Warehouse methods and five retired AI Language detection methods. Search ranks methods with explicit SDK deprecation notices below active matches. To inspect retired methods, set `include_retired=true` on `list_client_operations` or call `describe_oci_operation` by name.
+
+Recognized notices add `lifecycle.status` (`deprecated` or `retired`). Retired methods include `lifecycle.retirement_date` and, when verified in the SDK, `lifecycle.replacement_operation`. For example, describe `batch_detect_language_entities` to build its batch request with `batch_detect_language_entities_details.documents`. Cloud does not translate legacy requests automatically. Missing lifecycle metadata does not guarantee service availability.
+
 ### find_oci_api
 
 - query: Short SDK-oriented resource/action query such as `list regions`, `launch instance`, `instance list`, or `vcn create`
@@ -189,6 +195,7 @@ Notes:
 - client_fqn: Fully-qualified client class name, e.g. `oci.identity.IdentityClient`
 - query: Optional filter to avoid returning the full operation list
 - limit: Optional maximum number of operations to return
+- include_retired: Set to `true` to inspect retired methods (default `false`)
 - include_params: Set to `false` for a smaller response
 Returns a list of operations with a short summary extracted from docstrings when available.
 

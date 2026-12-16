@@ -413,6 +413,30 @@ def _inspect_method(method: Callable[..., Any]) -> Tuple[Optional[inspect.Signat
     return signature, doc
 
 
+def _operation_info(cls: type, name: str, doc: str) -> Dict[str, Any]:
+    summary = doc.strip().partition("\n")[0]
+    info: Dict[str, Any] = {"summary": summary}
+    # Only these confirmed SDK notices establish retirement. Generic deprecation
+    # and scheduled retirements do not establish that an endpoint has shut down.
+    if cls.__module__ == "oci.opsi.operations_insights_client" and summary == (
+        "This API was deprecated May 2024 and is no longer functional as of May 31st, 2025."
+    ):
+        info["lifecycle"] = {"status": "retired", "retirement_date": "2025-05-31"}
+    elif cls.__module__ == "oci.ai_language.ai_service_language_client" and summary == (
+        "**Deprecated**: This API will be retired Tuesday, 10 Oct 2023 00:00:00 GMT."
+    ):
+        lifecycle = {"status": "retired", "retirement_date": "2023-10-10"}
+        replacement = f"batch_{name}"
+        sdk_name = _snake_to_camel(replacement)
+        if f"batch API, `{sdk_name}`" in doc and inspect.isfunction(getattr(cls, replacement, None)):
+            lifecycle["replacement_operation"] = replacement
+            info["summary"] = f"Retired on 2023-10-10. Use {replacement} with its batch request model."
+        info["lifecycle"] = lifecycle
+    elif summary.lower().startswith(("**deprecated**", "deprecated:", "this api was deprecated")):
+        info["lifecycle"] = {"status": "deprecated"}
+    return info
+
+
 def _normalized_query_tokens(text: str) -> List[str]:
     raw_tokens = [token for token in re.split(r"[\s._/-]+", text.lower().strip()) if token]
     return [token for token in raw_tokens if token not in _SEARCH_QUERY_STOPWORDS] or raw_tokens
@@ -446,8 +470,11 @@ def _score_discovery_match(
     if score <= 0:
         return 0
 
-    if normalized_query and normalized_query == " ".join(_normalized_query_tokens(operation_name)):
+    normalized_operation = " ".join(_normalized_query_tokens(operation_name))
+    if normalized_query and normalized_query == normalized_operation:
         score += 40
+    elif normalized_query.startswith("detect ") and normalized_operation == f"batch {normalized_query}":
+        score += 30
 
     if any(client_fqn in _FALLBACK_CLIENT_PREFERENCES.get(token, ()) for token in query_tokens):
         score += 12
@@ -753,7 +780,6 @@ def _describe_operation(
     method = _resolve_public_client_method(cls, client_fqn, operation_name)
 
     signature, doc = _inspect_method(method)
-    summary = doc.strip().partition("\n")[0] if doc else ""
     signature_display = _signature_to_display(operation_name, signature)
     expected_kwargs = sorted(_extract_expected_kwargs_from_source(method) or [])
     required_params: List[Dict[str, Any]] = []
@@ -806,7 +832,7 @@ def _describe_operation(
     return {
         "client": client_fqn,
         "operation": operation_name,
-        "summary": summary,
+        **_operation_info(cls, operation_name, doc),
         "signature": signature_display,
         "supports_pagination": _supports_pagination(method, operation_name),
         "required_params": required_params,
@@ -1237,12 +1263,14 @@ def find_oci_api(
     for current_client_fqn, cls in client_entries:
         for name, member in _get_public_client_methods(cls):
             signature, doc = _inspect_method(member)
-            summary = doc.strip().partition("\n")[0] if doc else ""
+            info = _operation_info(cls, name, doc)
+            if info.get("lifecycle", {}).get("status") == "retired":
+                continue
             score = _score_discovery_match(
                 query,
                 current_client_fqn,
                 name,
-                summary,
+                info["summary"],
                 query_tokens=query_tokens,
                 normalized_query=normalized_query,
             )
@@ -1252,13 +1280,13 @@ def find_oci_api(
             entry: Dict[str, Any] = {
                 "client_fqn": current_client_fqn,
                 "operation": name,
-                "summary": summary,
+                **info,
             }
             if include_params:
                 entry["params"] = _signature_to_display(name, signature)
             matches.append((score, entry))
 
-    matches.sort(key=lambda item: (-item[0], item[1]["client_fqn"], item[1]["operation"]))
+    matches.sort(key=lambda item: ("lifecycle" in item[1], -item[0], item[1]["client_fqn"], item[1]["operation"]))
     limited_matches = [entry for _, entry in matches[:limit]]
     logger.info(f"find_oci_api query='{query}' returned {len(limited_matches)} matches")
     return {
@@ -1457,6 +1485,7 @@ def list_client_operations(
     ] = None,
     limit: Annotated[Optional[int], "Optional maximum number of operations to return."] = None,
     include_params: Annotated[bool, "Include compact method signatures in the response."] = True,
+    include_retired: Annotated[bool, "Include retired operations for migration guidance."] = False,
 ) -> dict:
     if limit is not None and limit < 1:
         raise ValueError("limit must be >= 1")
@@ -1465,31 +1494,36 @@ def list_client_operations(
     cls = _get_client_class(client_fqn)
     query_tokens = _normalized_query_tokens(query or "")
     normalized_query = " ".join(query_tokens)
-    matched_ops: List[Tuple[int, str, str, Optional[inspect.Signature]]] = []
+    matched_ops: List[Tuple[int, str, Dict[str, Any], Optional[inspect.Signature]]] = []
     for name, member in _get_public_client_methods(cls):
         signature, doc = _inspect_method(member)
-        summary = doc.strip().partition("\n")[0] if doc else ""
+        info = _operation_info(cls, name, doc)
+        if not include_retired and info.get("lifecycle", {}).get("status") == "retired":
+            continue
         score = _score_discovery_match(
             query or "",
             client_fqn,
             name,
-            summary,
+            info["summary"],
             query_tokens=query_tokens,
             normalized_query=normalized_query,
         )
         if query and score <= 0:
             continue
-        matched_ops.append((score, name, summary, signature))
+        matched_ops.append((score, name, info, signature))
 
-    matched_ops.sort(key=(lambda item: (-item[0], item[1])) if query else (lambda item: item[1]))
+    if query:
+        matched_ops.sort(key=lambda item: ("lifecycle" in item[2], -item[0], item[1]))
+    else:
+        matched_ops.sort(key=lambda item: item[1])
     selected_ops = matched_ops[:limit] if limit is not None else matched_ops
     operations = [
         {
             "name": name,
-            "summary": summary,
+            **info,
             **({"params": _signature_to_display(name, signature)} if include_params else {}),
         }
-        for _, name, summary, signature in selected_ops
+        for _, name, info, signature in selected_ops
     ]
 
     logger.info(f"Found {len(operations)} operations on {client_fqn}")

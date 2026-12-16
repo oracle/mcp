@@ -11,11 +11,12 @@ import os
 import re
 from collections.abc import Mapping
 from copy import copy
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import islice
 from logging import Logger
 from types import ModuleType
-from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple, get_args, get_origin
+from typing import Annotated, Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple, get_args, get_origin
 
 import oci
 from oracle_mcp_common import IDCSHttpAuth, build_auth_context, build_idcs_http_auth
@@ -479,8 +480,6 @@ def _score_discovery_match(
     normalized_operation = " ".join(_normalized_query_tokens(operation_name))
     if normalized_query and normalized_query == normalized_operation:
         score += 40
-    elif normalized_query.startswith("detect ") and normalized_operation == f"batch {normalized_query}":
-        score += 30
 
     if any(client_fqn in _FALLBACK_CLIENT_PREFERENCES.get(token, ()) for token in query_tokens):
         score += 12
@@ -988,23 +987,29 @@ def _align_params_to_signature(
     return _normalize_details_param_alias(params, operation_name, accepted_param_names=param_names)
 
 
-def _record_response_metadata(response: Any, metadata: Optional[Dict[str, Any]]) -> Optional[str]:
-    status = getattr(response, "status", None)
-    if metadata is not None and type(status) is int:
-        metadata["http_status"] = status
-    headers = getattr(response, "headers", None)
-    if not isinstance(headers, Mapping):
-        return None
-    request_id = None
-    for key, value in headers.items():
-        if not isinstance(key, str) or not isinstance(value, str) or not value.strip():
-            continue
-        name = key.lower()
-        if name == "opc-request-id":
-            request_id = value
-        elif metadata is not None and name in {"opc-work-request-id", "location", "retry-after"}:
-            metadata[name.replace("-", "_")] = value
-    return request_id
+@dataclass
+class _ResponseMetadata:
+    request_id: Optional[str] = None
+    receipt: Optional[Dict[str, Any]] = None
+    pagination: Dict[str, Any] = field(default_factory=dict)
+
+    def record(self, response: Any) -> None:
+        self.request_id = None
+        self.receipt = {}
+        status = getattr(response, "status", None)
+        if type(status) is int:
+            self.receipt["http_status"] = status
+        headers = getattr(response, "headers", None)
+        if not isinstance(headers, Mapping):
+            return
+        for key, value in headers.items():
+            if not isinstance(key, str) or not isinstance(value, str) or not value.strip():
+                continue
+            name = key.lower()
+            if name == "opc-request-id":
+                self.request_id = value
+            elif name in {"opc-work-request-id", "location", "retry-after"}:
+                self.receipt[name.replace("-", "_")] = value
 
 
 def _call_with_pagination_if_applicable(
@@ -1013,8 +1018,10 @@ def _call_with_pagination_if_applicable(
     operation_name: str,
     max_results: Optional[int] = None,
     uses_pagination: Optional[bool] = None,
-    response_metadata: Optional[Dict[str, Any]] = None,
+    response_metadata: Optional[_ResponseMetadata] = None,
 ) -> Tuple[Any, Optional[str], bool]:
+    if response_metadata is None:
+        response_metadata = _ResponseMetadata()
     if uses_pagination is None:
         uses_pagination = _supports_pagination(method, operation_name)
     if uses_pagination:
@@ -1027,7 +1034,6 @@ def _call_with_pagination_if_applicable(
         dns_record_collection_class = None
         is_list_objects_response = False
         list_objects_prefixes = set()
-        call_result = None
         more_results_available = False
         native_field = None
         native_envelope = None
@@ -1044,7 +1050,10 @@ def _call_with_pagination_if_applicable(
                 if isinstance(params.get("count"), int) and params["count"] > 0:
                     call_params["count"] = min(params["count"], remaining_items)
 
+            # A failed request must not inherit the previous page's receipt.
+            response_metadata.receipt = None
             call_result = oci.retry.DEFAULT_RETRY_STRATEGY.make_retrying_call(method, **call_params)
+            response_metadata.record(call_result)
             response_data = call_result.data if hasattr(call_result, "data") else call_result
             available_slots = remaining_items
 
@@ -1054,13 +1063,12 @@ def _call_with_pagination_if_applicable(
                     raise ValueError("Pagination response changed from a collection to a non-collection")
                 # A page/limit argument does not imply a collection response.
                 # Keep aggregate/scalar payloads intact and expose any continuation.
-                if response_metadata is not None:
-                    response_metadata["collection_paginated"] = False
-                    if getattr(call_result, "next_page", None):
-                        response_metadata["next_page"] = call_result.next_page
+                response_metadata.pagination["collection_paginated"] = False
+                if getattr(call_result, "next_page", None):
+                    response_metadata.pagination["next_page"] = call_result.next_page
                 return (
                     response_data,
-                    _record_response_metadata(call_result, response_metadata),
+                    response_metadata.request_id,
                     bool(getattr(call_result, "has_next_page", False)),
                 )
             collection_seen = True
@@ -1129,8 +1137,8 @@ def _call_with_pagination_if_applicable(
             if remaining_items is not None and remaining_items <= 0:
                 more_results_available = more_results_available or next_value is not None
                 # A backend token cannot resume records discarded within a page.
-                if response_metadata is not None and next_value is not None and current_count <= available_slots:
-                    response_metadata[next_param] = next_value
+                if next_value is not None and current_count <= available_slots:
+                    response_metadata.pagination[next_param] = next_value
                 break
             if next_value is None:
                 break
@@ -1142,7 +1150,6 @@ def _call_with_pagination_if_applicable(
             if next_param == "start_index":
                 call_params.pop("page", None)
 
-        response = call_result
         if is_dns_record_collection:
             data = dns_record_collection_class(items=aggregated_results)
         elif is_list_objects_response:
@@ -1157,9 +1164,9 @@ def _call_with_pagination_if_applicable(
             data = native_envelope
         else:
             data = aggregated_results
-        if response_metadata is not None and page_metadata:
-            response_metadata["page_metadata"] = page_metadata
-        return data, _record_response_metadata(response, response_metadata), more_results_available
+        if page_metadata:
+            response_metadata.pagination["page_metadata"] = page_metadata
+        return data, response_metadata.request_id, more_results_available
 
     call_params = _normalize_details_param_alias(params, operation_name)
 
@@ -1186,8 +1193,9 @@ def _call_with_pagination_if_applicable(
         else:
             raise
 
+    response_metadata.record(response)
     data = response.data if hasattr(response, "data") else response
-    return data, _record_response_metadata(response, response_metadata), False
+    return data, response_metadata.request_id, False
 
 
 def _build_param_error_hints(
@@ -1231,9 +1239,52 @@ def _build_param_error_hints(
     return hints
 
 
+class _OperationMatch(NamedTuple):
+    score: int
+    client: str
+    name: str
+    info: Dict[str, Any]
+    signature: Optional[inspect.Signature]
+
+
+def _search_operations(
+    clients: List[Tuple[str, Any]], query: str, *, include_retired: bool = False
+) -> Tuple[List[_OperationMatch], Optional[Dict[str, str]]]:
+    tokens = _normalized_query_tokens(query)
+    normalized = " ".join(tokens)
+    # Match a full SDK name without dropping stopwords from resource names.
+    literal = query.strip().lower()
+    requested = "_".join(literal.split())
+    matches = []
+    retirement = None
+    replacement = None
+    for client, cls in clients:
+        for name, member in _get_public_client_methods(cls):
+            signature, doc = _inspect_method(member)
+            info = _operation_info(cls, name, doc)
+            lifecycle = info.get("lifecycle", {})
+            if not include_retired and lifecycle.get("status") == "retired":
+                if name == requested:
+                    retirement = lifecycle
+                    replacement = (client, lifecycle.get("replacement_operation"))
+                continue
+            score = _score_discovery_match(
+                query, client, name, info["summary"], query_tokens=tokens, normalized_query=normalized
+            )
+            if score > 0:
+                matches.append(_OperationMatch(score, client, name, info, signature))
+
+    matches.sort(key=lambda m: (m.name != literal, -m.score, m.client, m.name))
+    # An exact visible match on another client takes precedence over a retirement.
+    if retirement and not any(m.name == requested for m in matches):
+        return [m for m in matches if (m.client, m.name) == replacement], retirement
+    return matches, None
+
+
 @mcp.tool(
     description=(
         "Thin keyword/resource-action fallback search across OCI Python SDK client methods. "
+        "For a retired name, check the top-level lifecycle and use only the documented replacement if present. "
         "Use this only when you cannot infer a plausible client class or method well enough to call "
         "list_client_operations or describe_oci_operation first."
     )
@@ -1256,50 +1307,29 @@ def find_oci_api(
         raise ValueError("limit must be >= 1")
     if not query or not query.strip():
         raise ValueError("query must be non-empty")
-    query_tokens = _normalized_query_tokens(query)
-    normalized_query = " ".join(query_tokens)
-
     if client_fqn:
         _validate_client_fqn(client_fqn, require_client_class=True)
         client_entries = [(client_fqn, _get_client_class(client_fqn))]
     else:
         client_entries = _discover_client_classes()
 
-    matches: List[Tuple[int, Dict[str, Any]]] = []
-    for current_client_fqn, cls in client_entries:
-        for name, member in _get_public_client_methods(cls):
-            signature, doc = _inspect_method(member)
-            info = _operation_info(cls, name, doc)
-            if info.get("lifecycle", {}).get("status") == "retired":
-                continue
-            score = _score_discovery_match(
-                query,
-                current_client_fqn,
-                name,
-                info["summary"],
-                query_tokens=query_tokens,
-                normalized_query=normalized_query,
-            )
-            if score <= 0:
-                continue
-
-            entry: Dict[str, Any] = {
-                "client_fqn": current_client_fqn,
-                "operation": name,
-                **info,
-            }
-            if include_params:
-                entry["params"] = _signature_to_display(name, signature)
-            matches.append((score, entry))
-
-    matches.sort(key=lambda item: ("lifecycle" in item[1], -item[0], item[1]["client_fqn"], item[1]["operation"]))
-    limited_matches = [entry for _, entry in matches[:limit]]
+    matches, retirement = _search_operations(client_entries, query)
+    limited_matches = [
+        {
+            "client_fqn": match.client,
+            "operation": match.name,
+            **match.info,
+            **({"params": _signature_to_display(match.name, match.signature)} if include_params else {}),
+        }
+        for match in matches[:limit]
+    ]
     logger.info(f"find_oci_api query='{query}' returned {len(limited_matches)} matches")
     return {
         "query": query,
         "client_filter": client_fqn,
         "total_matches": len(matches),
         "matches": limited_matches,
+        **({"lifecycle": retirement} if retirement else {}),
     }
 
 
@@ -1354,7 +1384,7 @@ def invoke_oci_api(
     ] = "auto",
 ) -> dict:
     validated_method = None
-    response_received = False
+    response_metadata = _ResponseMetadata()
     try:
         if max_results is not None and max_results < 1:
             raise ValueError("max_results must be >= 1")
@@ -1399,7 +1429,6 @@ def invoke_oci_api(
         uses_pagination = _supports_pagination(method, operation)
         logger.debug(f"invoke_oci_api final_params keys: {list(final_params.keys())}")
         logger.debug(f"op: {operation}")
-        response_metadata: Dict[str, Any] = {}
         data, opc_request_id, has_more_results = _call_with_pagination_if_applicable(
             method,
             final_params,
@@ -1408,8 +1437,7 @@ def invoke_oci_api(
             uses_pagination=uses_pagination,
             response_metadata=response_metadata,
         )
-        response_received = True
-        if response_metadata.pop("collection_paginated", True) is False:
+        if response_metadata.pagination.pop("collection_paginated", True) is False:
             uses_pagination = False
 
         serialized_data = _serialize_oci_data(data)
@@ -1433,7 +1461,8 @@ def invoke_oci_api(
             "pagination_used": uses_pagination,
             "has_more_results": has_more_results,
             "truncated": has_more_results,
-            **response_metadata,
+            **(response_metadata.receipt or {}),
+            **response_metadata.pagination,
         }
         if max_results is not None:
             result_meta["max_results"] = max_results
@@ -1474,14 +1503,9 @@ def invoke_oci_api(
             "params": params or {},
             "error": str(exc),
         }
-        if response_received:
-            error_result["opc_request_id"] = opc_request_id
-            error_result["result_meta"] = {
-                key: response_metadata[key]
-                for key in ("http_status", "location", "opc_work_request_id", "retry_after")
-                if key in response_metadata
-            }
-            error_result["result_meta"]["response_shaping_failed"] = True
+        if response_metadata.receipt is not None:
+            error_result["opc_request_id"] = response_metadata.request_id
+            error_result["result_meta"] = {**response_metadata.receipt, "response_shaping_failed": True}
             error_result["error"] = f"OCI returned a response, but local response shaping failed. {exc}"
         if isinstance(exc, FieldProjectionError):
             error_result["requested_fields"] = exc.requested_fields
@@ -1490,7 +1514,7 @@ def invoke_oci_api(
         needs_param_hints = any(clue in error_text for clue in ("unexpected keyword argument", "required positional argument"))
         if isinstance(exc, UnknownOperationError) and exc.suggestions:
             error_result["suggested_operations"] = exc.suggestions
-        elif validated_method is not None and needs_param_hints and not response_received:
+        elif validated_method is not None and needs_param_hints and response_metadata.receipt is None:
             error_result.update(_build_param_error_hints(validated_method, operation, params or {}, error_text))
         return error_result
 
@@ -1498,7 +1522,7 @@ def invoke_oci_api(
 @mcp.tool(
     description=(
         "List public callable OCI Python SDK methods for a given client class. Prefer this over find_oci_api when "
-        "you already know the likely client family."
+        "you already know the likely client family. Retired methods are hidden unless include_retired is true."
     )
 )
 def list_client_operations(
@@ -1516,42 +1540,22 @@ def list_client_operations(
 
     _validate_client_fqn(client_fqn, require_client_class=True)
     cls = _get_client_class(client_fqn)
-    query_tokens = _normalized_query_tokens(query or "")
-    normalized_query = " ".join(query_tokens)
-    matched_ops: List[Tuple[int, str, Dict[str, Any], Optional[inspect.Signature]]] = []
-    for name, member in _get_public_client_methods(cls):
-        signature, doc = _inspect_method(member)
-        info = _operation_info(cls, name, doc)
-        if not include_retired and info.get("lifecycle", {}).get("status") == "retired":
-            continue
-        score = _score_discovery_match(
-            query or "",
-            client_fqn,
-            name,
-            info["summary"],
-            query_tokens=query_tokens,
-            normalized_query=normalized_query,
-        )
-        if query and score <= 0:
-            continue
-        matched_ops.append((score, name, info, signature))
-
-    if query:
-        matched_ops.sort(key=lambda item: ("lifecycle" in item[2], -item[0], item[1]))
-    else:
-        matched_ops.sort(key=lambda item: item[1])
-    selected_ops = matched_ops[:limit] if limit is not None else matched_ops
+    matches, retirement = _search_operations([(client_fqn, cls)], query or "", include_retired=include_retired)
     operations = [
         {
-            "name": name,
-            **info,
-            **({"params": _signature_to_display(name, signature)} if include_params else {}),
+            "name": match.name,
+            **match.info,
+            **({"params": _signature_to_display(match.name, match.signature)} if include_params else {}),
         }
-        for _, name, info, signature in selected_ops
+        for match in matches[:limit]
     ]
 
     logger.info(f"Found {len(operations)} operations on {client_fqn}")
-    return {"client": client_fqn, "operations": operations}
+    return {
+        "client": client_fqn,
+        "operations": operations,
+        **({"lifecycle": retirement} if retirement else {}),
+    }
 
 
 @mcp.tool(

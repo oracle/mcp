@@ -16,8 +16,8 @@
 
 ### Fixed
 
-- Preserve request IDs and status metadata when local response shaping fails after an SDK call.
-- Exclude retired methods from typo suggestions and recognize additional SDK deprecation notices when ranking search results.
+- Preserve the latest request ID and status metadata when shaping a response fails, including during pagination.
+- Keep exact matches first and rank keyword matches by relevance regardless of deprecation. Searches for hidden retired methods return retirement details and only verified replacements. Typo suggestions exclude retired methods.
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 

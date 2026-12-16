@@ -85,3 +85,47 @@ def test_retired_invocation_stops_before_client_creation(client, monkeypatch):
         assert result["lifecycle"]["status"] == "retired"
         if client == LANGUAGE:
             assert f"batch_{name}" in result["error"]
+
+
+@pytest.mark.parametrize(
+    "notice",
+    [
+        "DEPRECATED",
+        "**Deprecated** Use list_current_items.",
+        "Deprecated. Use list_current_items.",
+        "*Deprecated.* Use list_current_items.",
+        "**Deprecated.** Use list_current_items.",
+        "**Deprecated. Use list_current_items instead.**",
+        "This API has been deprecated so it won't return data.",
+    ],
+)
+def test_deprecation_notice_ranking(monkeypatch, notice):
+    class ExampleClient:
+        def list_items(self):
+            pass
+
+        def list_current_items(self):
+            """List current items."""
+
+    ExampleClient.list_items.__doc__ = notice
+    monkeypatch.setattr(server, "_get_client_class", lambda name: ExampleClient)
+    client = "oci.example.ExampleClient"
+    matches = server.find_oci_api("list items", client)["matches"]
+    assert matches[0]["operation"] == "list_current_items"
+    assert matches[1]["lifecycle"] == {"status": "deprecated"}
+    assert (
+        server.list_client_operations(client, query="list items", limit=1)["operations"][0]["name"]
+        == "list_current_items"
+    )
+
+
+def test_typo_suggestions_exclude_retired_methods():
+    typo = "detect_language_entitie"
+    result = server.invoke_oci_api(LANGUAGE, typo)
+    suggestions = result["suggested_operations"]
+    assert "batch_detect_language_entities" in suggestions
+    assert RETIRED[LANGUAGE].isdisjoint(suggestions)
+    with pytest.raises(AttributeError) as error:
+        server.describe_oci_operation(LANGUAGE, typo)
+    for message in (str(error.value), result["error"]):
+        assert message.split("Similar operations: ")[1].split(", ") == suggestions

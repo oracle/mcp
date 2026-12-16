@@ -210,27 +210,29 @@ def _get_public_client_methods(cls: Any) -> List[Tuple[str, Callable[..., Any]]]
     ]
 
 
-def _public_client_operation_names(cls: Any) -> List[str]:
-    return [name for name, _ in _get_public_client_methods(cls)]
+class UnknownOperationError(AttributeError):
+    def __init__(self, client_fqn: str, operation: str, suggestions: List[str]):
+        self.suggestions = suggestions
+        message = f"Operation '{operation}' not found or is not public on client '{client_fqn}'"
+        if suggestions:
+            message += f". Similar operations: {', '.join(suggestions)}"
+        super().__init__(message)
 
 
 def _resolve_public_client_method(target: Any, client_fqn: str, operation_name: str) -> Callable[..., Any]:
     cls = target if inspect.isclass(target) else target.__class__
-    public_operation_names = _public_client_operation_names(cls)
-    if operation_name not in public_operation_names:
+    public_methods = dict(_get_public_client_methods(cls))
+    if operation_name not in public_methods:
         existing_attr = getattr(target, operation_name, None)
         if not operation_name.startswith("_") and existing_attr is not None and not callable(existing_attr):
             raise AttributeError(f"Attribute '{operation_name}' on client '{client_fqn}' is not callable")
-        suggestions = difflib.get_close_matches(
-            operation_name,
-            public_operation_names,
-            n=5,
-            cutoff=0.4,
-        )
-        raise AttributeError(
-            f"Operation '{operation_name}' not found or is not public on client '{client_fqn}'"
-            + (f". Similar operations: {', '.join(suggestions)}" if suggestions else "")
-        )
+        candidates = []
+        for name, member in public_methods.items():
+            _, doc = _inspect_method(member)
+            if _operation_info(cls, name, doc).get("lifecycle", {}).get("status") != "retired":
+                candidates.append(name)
+        suggestions = difflib.get_close_matches(operation_name, candidates, n=5, cutoff=0.4)
+        raise UnknownOperationError(client_fqn, operation_name, suggestions)
 
     method = getattr(target, operation_name)
     if not callable(method):
@@ -432,7 +434,11 @@ def _operation_info(cls: type, name: str, doc: str) -> Dict[str, Any]:
             lifecycle["replacement_operation"] = replacement
             info["summary"] = f"Retired on 2023-10-10. Use {replacement} with its batch request model."
         info["lifecycle"] = lifecycle
-    elif summary.lower().startswith(("**deprecated**", "deprecated:", "this api was deprecated")):
+    elif re.match(
+        r"(?:\*{0,2}deprecated(?:[.:*]|$)|this api (?:was|is|has been) deprecated\b)",
+        summary,
+        re.IGNORECASE,
+    ):
         info["lifecycle"] = {"status": "deprecated"}
     return info
 
@@ -1347,8 +1353,8 @@ def invoke_oci_api(
         "Use 'auto' for compact defaults, 'summary' for a compact structural summary, or 'full' for the full payload.",
     ] = "auto",
 ) -> dict:
-    validated_class = None
     validated_method = None
+    response_received = False
     try:
         if max_results is not None and max_results < 1:
             raise ValueError("max_results must be >= 1")
@@ -1402,6 +1408,7 @@ def invoke_oci_api(
             uses_pagination=uses_pagination,
             response_metadata=response_metadata,
         )
+        response_received = True
         if response_metadata.pop("collection_paginated", True) is False:
             uses_pagination = False
 
@@ -1467,23 +1474,24 @@ def invoke_oci_api(
             "params": params or {},
             "error": str(exc),
         }
+        if response_received:
+            error_result["opc_request_id"] = opc_request_id
+            error_result["result_meta"] = {
+                key: response_metadata[key]
+                for key in ("http_status", "location", "opc_work_request_id", "retry_after")
+                if key in response_metadata
+            }
+            error_result["result_meta"]["response_shaping_failed"] = True
+            error_result["error"] = f"OCI returned a response, but local response shaping failed. {exc}"
         if isinstance(exc, FieldProjectionError):
             error_result["requested_fields"] = exc.requested_fields
             error_result["available_fields"] = exc.available_fields
         error_text = str(exc)
         needs_param_hints = any(clue in error_text for clue in ("unexpected keyword argument", "required positional argument"))
-        if validated_class is not None:
-            if validated_method is None:
-                suggestions = difflib.get_close_matches(
-                    operation,
-                    _public_client_operation_names(validated_class),
-                    n=5,
-                    cutoff=0.4,
-                )
-                if suggestions:
-                    error_result["suggested_operations"] = suggestions
-            elif needs_param_hints:
-                error_result.update(_build_param_error_hints(validated_method, operation, params or {}, error_text))
+        if isinstance(exc, UnknownOperationError) and exc.suggestions:
+            error_result["suggested_operations"] = exc.suggestions
+        elif validated_method is not None and needs_param_hints and not response_received:
+            error_result.update(_build_param_error_hints(validated_method, operation, params or {}, error_text))
         return error_result
 
 

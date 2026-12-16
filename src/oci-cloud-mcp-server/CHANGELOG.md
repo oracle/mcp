@@ -16,6 +16,9 @@
 
 ### Fixed
 
+- Preserve request IDs and status metadata when local response shaping fails after an SDK call.
+- Exclude retired methods from typo suggestions and recognize additional SDK deprecation notices when ranking search results.
+
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
 ## 2.4.0

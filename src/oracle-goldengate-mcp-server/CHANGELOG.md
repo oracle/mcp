@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 3.0.0
+
 ### Breaking Changes
 
 - Remove the `create_connection` MCP tool. Provision database connections through GoldenGate administration and use `list_connections` to discover existing aliases.

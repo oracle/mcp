@@ -9,6 +9,7 @@ Each registered tool handler is a callable endpoint used by MCP clients.
 """
 
 import json
+import logging
 import os
 import sys
 import traceback
@@ -28,7 +29,7 @@ from pydantic.fields import FieldInfo
 
 from . import api
 from .config import read_config
-from .consts import DEFAULT_DOMAIN, PROCESS_NAME_PATTERN, SERVER_NAME, TRAIL_NAME_PATTERN
+from .consts import PROCESS_NAME_PATTERN, SERVER_NAME, TRAIL_NAME_PATTERN
 from .extract_config import build_advanced_extract_parameters
 from .http_client import GoldenGateHttpError, HttpClient
 from .map_statement import build_map_statement, normalize_map_statement
@@ -47,6 +48,14 @@ from .process_safety import ensure_generic_start_allowed, validate_initial_load_
 from .replicat_config import build_advanced_replicat_parameters
 from .security import redact_text, sanitize_data
 from .table_statement import add_as_of_scn_to_table_statements, build_table_statement, normalize_table_statement
+
+
+def _omit_tool_argument_log(record: logging.LogRecord) -> bool:
+    # FastMCP 4.2.2 logs the raw arguments before checking if the tool exists.
+    return "Handler called: call_tool " not in str(record.msg)
+
+
+logging.getLogger("fastmcp.server.mixins.mcp_operations").addFilter(_omit_tool_argument_log)
 
 cfg = read_config()
 client = HttpClient(cfg)
@@ -335,22 +344,6 @@ def get_replicat_status(
 ) -> str:
     """Return the status of a given Replicat in OCI GoldenGate deployment."""
     return _ok(client.get(api.get_replicat_status(replicatName)))
-
-
-@_tool(annotations=WRITE_ANNOTATIONS, description="Create a new alias or connection in the GoldenGate credential store. If no domain is provided, defaults to OracleGoldenGate.")
-def create_connection(
-    connection: str = Field(..., description="Connection/alias name in GoldenGate credential store"),
-    userid: str = Field(..., description="Database user identifier"),
-    connectionPassword: str = Field(..., description="Password for the provided database userid"),
-    domain: str | None = Field(None, description="GoldenGate domain; defaults to OracleGoldenGate when omitted"),
-) -> str:
-    """Create a new alias or connection in the GoldenGate credential store. If no domain is provided, defaults to OracleGoldenGate."""
-    resolved_domain = domain.strip() if domain and domain.strip() else DEFAULT_DOMAIN
-    data = client.post(
-        api.create_connection(resolved_domain, connection, userid, connectionPassword),
-        {"userid": userid, "password": connectionPassword},
-    )
-    return _ok(data)
 
 
 @_tool(annotations=WRITE_ANNOTATIONS, description="Add TRANDATA at schema level for a given connection. Manage Supplemental Logging for Database Schemas.")

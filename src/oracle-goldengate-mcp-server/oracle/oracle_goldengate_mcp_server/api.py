@@ -58,10 +58,6 @@ def get_replicat_status(replicat_name: str) -> str:
     return f"/services/v2/replicats/{_enc(replicat_name)}/info/status"
 
 
-def create_connection(domain: str, connection: str, _userid: str, _connection_password: str) -> str:
-    return f"/services/v2/credentials/{_enc(domain)}/{_enc(connection)}"
-
-
 def add_trandata_schema(domain: str, connection: str) -> str:
     return f"/services/v2/connections/{_enc(domain)}.{_enc(connection)}/trandata/schema"
 

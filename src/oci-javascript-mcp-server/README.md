@@ -218,7 +218,16 @@ MCP client
 ```
 
 The host owns credentials, OCI clients, request validation, deadlines, budgets,
-bounded result encoding, and teardown. The container and isolate
+bounded result encoding, and teardown. Cleanup CLI operations share a five-second
+budget measured with a monotonic clock. Each command uses the smaller of its
+own limit and the remaining cleanup budget. On timeout, the provider attempts
+to kill the CLI (its process group on POSIX) and waits for close within the
+remaining time before the sandbox's six-second termination guard. A CLI still
+running at that point can outlive the tool reply. If network creation is still
+pending after startup times out, cleanup waits for the create command to close
+before removing the network, using the same cleanup budget. Exhausting
+the budget is reported as a cleanup failure and can leave resources for operator
+recovery; it is not a successful script or cleanup result. The container and isolate
 receive reflection metadata and a narrow RPC bridge, but no credential or
 signer. The `IsolationProvider` seam keeps these host controls independent of
 the runtime backend.

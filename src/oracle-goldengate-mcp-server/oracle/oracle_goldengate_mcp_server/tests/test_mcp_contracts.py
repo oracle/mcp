@@ -34,7 +34,7 @@ async def session():
 async def test_discovery_exposes_effects_and_schema_constraints(session):
     discovered = await session.list_tools()
     tools = {tool.name: tool for tool in discovered}
-    assert len(tools) == 37
+    assert len(tools) == 36
     for name, tool in tools.items():
         assert tool.annotations is not None
         assert tool.annotations.read_only_hint == name.startswith(("list_", "get_"))

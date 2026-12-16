@@ -21,9 +21,7 @@ from fastmcp import FastMCP
 from . import __project__
 
 
-# Every tool here reads; none creates, updates or deletes an OCI resource. These
-# hints tell an MCP host that much without a human reading the README, so a host
-# can skip a confirmation prompt it would otherwise raise on an unknown tool.
+# Read tools advertise their effects so MCP hosts can handle them appropriately.
 _READ_ONLY_TOOL = {
     "readOnlyHint": True,
     "destructiveHint": False,

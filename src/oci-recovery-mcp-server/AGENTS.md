@@ -2,7 +2,7 @@
 
 ## Scope and ownership
 
-This package owns Recovery Service protected-database discovery, database/backup inventory and dashboard summaries. Apply [root instructions](../../AGENTS.md) and [shared engineering context](../../docs/agent-development.md#start-here). The local [README](README.md) owns user-facing setup and service guidance. This guide gives agents the steps to [set up the server for a user](#set-up-the-server-for-a-user), and it routes engineering sources and local limitations.
+This package owns Recovery Service protected-database discovery, database/backup inventory, dashboard summaries, and policy/subnet management. Apply [root instructions](../../AGENTS.md) and [shared engineering context](../../docs/agent-development.md#start-here). The local [README](README.md) owns user-facing setup and service guidance. This guide gives agents the steps to [set up the server for a user](#set-up-the-server-for-a-user), and it routes engineering sources and local limitations.
 
 ## Set up the server for a user
 
@@ -28,12 +28,12 @@ Afterwards:
 - **Updates and pinning:** `uvx` caches the package. To pin a version, use args `["oracle.oci-recovery-mcp-server@<version>"]`. To pick up the newest release, run `uvx oracle.oci-recovery-mcp-server@latest` once or use that spelling in the args.
 - **Optional settings:** for large tenancies and other optional settings, see the README's [environment variables](README.md#environment-variables) section.
 
-The server is read-only: it does not create, update or delete OCI resources.
+Version 4.0.0 adds create and delete tools for custom protection policies and Recovery Service subnets. These calls use the configured OCI credentials and can change real resources. Check the target compartment, VCN and dependencies before invoking them; protected database writes remain outside this server.
 
 ## Entry points
 
 - [Server](oracle/oci_recovery_mcp_server/server.py): transport/startup and imports that register each tool family; [app.py](oracle/oci_recovery_mcp_server/app.py): shared FastMCP instance, tool hints and cooperative deadlines.
-- [Recovery tools](oracle/oci_recovery_mcp_server/recovery_tools.py), [database tools](oracle/oci_recovery_mcp_server/database_tools.py), [summaries](oracle/oci_recovery_mcp_server/summarise_tools.py) and [guidance tools](oracle/oci_recovery_mcp_server/prompt_tools.py): the four registered tool families.
+- [Recovery read tools](oracle/oci_recovery_mcp_server/recovery_tools.py), [write tools](oracle/oci_recovery_mcp_server/write_tools.py), [database tools](oracle/oci_recovery_mcp_server/database_tools.py), [summaries](oracle/oci_recovery_mcp_server/summarise_tools.py) and [guidance tools](oracle/oci_recovery_mcp_server/prompt_tools.py): the five registered tool families.
 - [Authentication](oracle/oci_recovery_mcp_server/auth.py) and [client factories](oracle/oci_recovery_mcp_server/clients.py): Common integration, request-context selection, region and user-agent handling.
 - [Compartment discovery](oracle/oci_recovery_mcp_server/compartments.py), [cache keys](oracle/oci_recovery_mcp_server/cache.py) and [regions](oracle/oci_recovery_mcp_server/regions.py): scope expansion, tenant/caller partitioning and IAM region discovery.
 - [Telemetry](oracle/oci_recovery_mcp_server/telemetry.py) and [logging setup](oracle/oci_recovery_mcp_server/logging_setup.py): tool/SDK correlation, request identifiers and log output.
@@ -49,11 +49,11 @@ From the repository root, use `proto install` for pinned tools and `moon run oci
 
 Use `moon run oci-recovery-mcp-server:test` from the repository root for the inherited Python test task, and `moon run root:lint` after Python source changes. The [manifest](pyproject.toml) configures `100%` coverage; the native [development route](README.md#development-and-validation) describes the offline suite with mocked OCI clients. Shared changes also require [shared validation](../../docs/agent-development.md#validation-map). These definitions are source evidence; this context maintenance ran no server tests or coverage.
 
-Start auth/client changes with [auth and factory tests](oracle/oci_recovery_mcp_server/tests/test_auth_and_client_factories.py), discovery/cache changes with [compartment tests](oracle/oci_recovery_mcp_server/tests/test_compartment_scope.py), and startup/telemetry changes with [server-helper tests](oracle/oci_recovery_mcp_server/tests/test_server_helpers.py). Tool/response changes use the matching family and [model tests](oracle/oci_recovery_mcp_server/tests/test_model_mappers.py), not only server startup tests.
+Start auth/client changes with [auth and factory tests](oracle/oci_recovery_mcp_server/tests/test_auth_and_client_factories.py), discovery/cache changes with [compartment tests](oracle/oci_recovery_mcp_server/tests/test_compartment_scope.py), and startup/telemetry changes with [server-helper tests](oracle/oci_recovery_mcp_server/tests/test_server_helpers.py). Tool/response changes use the matching family and [model tests](oracle/oci_recovery_mcp_server/tests/test_model_mappers.py), not only server startup tests. Write tools have [unit tests](oracle/oci_recovery_mcp_server/tests/test_write_tools.py).
 
 ## Architecture and dependencies
 
-server.py imports the four tool families to register them on the shared app, then starts stdio or HTTP. Keep registration imports intact; handlers belong in their owning family. clients.py centralizes SDK construction through auth.py and wraps calls with telemetry. compartments.py owns discovery/expansion; cache.py composes namespace/tenant/caller keys; regions.py queries IAM subscriptions rather than reusing an authorization result across callers. Summary fan-out uses the cooperative deadline in app.py; an in-flight OCI request is allowed to finish.
+server.py imports the five tool families to register them on the shared app, then starts stdio or HTTP. Keep registration imports intact; handlers belong in their owning family. clients.py centralizes SDK construction through auth.py and wraps calls with telemetry. compartments.py owns discovery/expansion; cache.py composes namespace/tenant/caller keys; regions.py queries IAM subscriptions rather than reusing an authorization result across callers. Summary fan-out uses the cooperative deadline in app.py; an in-flight OCI request is allowed to finish.
 
 The [manifest](pyproject.toml) declares `oracle-mcp-common>=0.3.0,<0.4.0`; development and CI resolve a published Common package by default. Local Common integration requires an explicit temporary override rather than permanent workspace membership. auth.py delegates configured credentials to `build_auth_context()`, builds HTTP provider policy through `build_idcs_http_auth()` and exchanges explicit caller tokens through `context_for()`. Listener selection remains in server.py; credential dispatch checks request-token/request context and refuses local profile credentials on an initialized HTTP deployment without caller context. The server retains client type/lifecycle, derived user agents, region overrides and compatibility handling for the deprecated `apikey` spelling. Read the [shared authentication guide](../../docs/authentication.md), [Common contract](../common/README.md) and [Common guide](../common/AGENTS.md) before changing these paths. Source use does not establish complete migration compliance or passing auth checks.
 

@@ -23,6 +23,9 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+import oci
+from fastmcp.exceptions import ToolError
+
 from . import auth, logging_setup
 
 _MCP_OPC_REQUEST_ID_PREFIX = "rcvmcp"
@@ -54,8 +57,12 @@ _MCP_TOOL_CODES = {
     "fetch_regions_subscribed": "frs",
     "list_protection_policies": "lpp",
     "get_protection_policy": "gpp",
+    "create_protection_policy": "cpp",
+    "delete_protection_policy": "dpp",
     "list_recovery_service_subnets": "lrs",
     "get_recovery_service_subnet": "grs",
+    "create_recovery_service_subnet": "crs",
+    "delete_recovery_service_subnet": "drs",
     "get_recovery_service_metrics": "rmt",
     "list_databases": "ldb",
     "get_database": "gdb",
@@ -68,6 +75,27 @@ _MCP_TOOL_CODES = {
     "list_db_systems": "lds",
     "get_db_system": "gds",
 }
+_CREATE_OPERATIONS = {"create_protection_policy", "create_recovery_service_subnet"}
+
+
+def _create_target_metadata(values: Any) -> dict[str, str]:
+    """Keep only OCI scope identifiers from a create request in INFO audit records."""
+    target = {}
+    for key in ("compartment_id", "vcn_id"):
+        value = values.get(key) if isinstance(values, dict) else getattr(values, key, None)
+        if isinstance(value, str):
+            target[key] = value
+    return target
+
+
+def _create_error_metadata(error: Exception) -> dict[str, Any]:
+    """Retain service diagnostics without a message that can echo request tags."""
+    details: dict[str, Any] = {"error_type": type(error).__name__}
+    if isinstance(error, oci.exceptions.ServiceError):
+        details["status"] = error.status
+        details["service_code"] = error.code
+        details["opc_request_id"] = error.request_id
+    return details
 
 
 def _marker_fragment(value: str, length: int) -> str:
@@ -261,17 +289,18 @@ def _wrap_oci_client(client: Any, *, request_id: str, client_name: str):
                 if supports_opc_request_id:
                     kwargs["opc_request_id"] = _mcp_opc_request_id(kwargs.get("opc_request_id") or request_id)
                 start = time.time()
+                start_payload = {"client": client_name, "method": name}
+                if name in _CREATE_OPERATIONS:
+                    start_payload["target"] = _create_target_metadata(args[0]) if args else {}
+                else:
+                    start_payload["args"] = logging_setup._safe_jsonable(args)
+                    start_payload["kwargs"] = logging_setup._safe_jsonable(kwargs)
                 logging_setup._log_event(
                     "oci_call",
                     request_id=request_id,
                     tool=None,
                     phase="start",
-                    payload={
-                        "client": client_name,
-                        "method": name,
-                        "args": logging_setup._safe_jsonable(args),
-                        "kwargs": logging_setup._safe_jsonable(kwargs),
-                    },
+                    payload=start_payload,
                 )
                 try:
                     resp = attr(*args, **kwargs)
@@ -310,6 +339,11 @@ def _wrap_oci_client(client: Any, *, request_id: str, client_name: str):
                     return resp
                 except Exception as e:
                     dur_ms = int((time.time() - start) * 1000)
+                    error_details = (
+                        _create_error_metadata(e)
+                        if name in _CREATE_OPERATIONS
+                        else {"error": str(e), "traceback": traceback.format_exc()}
+                    )
                     logging_setup._log_event(
                         "oci_call",
                         request_id=request_id,
@@ -319,8 +353,7 @@ def _wrap_oci_client(client: Any, *, request_id: str, client_name: str):
                             "client": client_name,
                             "method": name,
                             "duration_ms": dur_ms,
-                            "error": str(e),
-                            "traceback": traceback.format_exc(),
+                            **error_details,
                         },
                         level=logging.ERROR,
                     )
@@ -388,15 +421,23 @@ def _tool_logger(tool_name: str):
             actor_id_token = _MCP_ACTOR_ID_CONTEXT.set(_mcp_actor_id())
             tool_id_token = _MCP_TOOL_ID_CONTEXT.set(tool_name)
             partial_token = _MCP_PARTIAL_RESULT_CONTEXT.set([])
+            if tool_name in _CREATE_OPERATIONS:
+                try:
+                    inputs = inspect.signature(fn).bind_partial(*args, **kwargs).arguments
+                except TypeError:
+                    inputs = {}
+                start_payload = {"target": _create_target_metadata(inputs)}
+            else:
+                start_payload = {
+                    "args": logging_setup._safe_jsonable(args),
+                    "kwargs": logging_setup._safe_jsonable(kwargs),
+                }
             logging_setup._log_event(
                 "tool_call",
                 request_id=request_id,
                 tool=tool_name,
                 phase="start",
-                payload={
-                    "args": logging_setup._safe_jsonable(args),
-                    "kwargs": logging_setup._safe_jsonable(kwargs),
-                },
+                payload=start_payload,
             )
             try:
                 out = fn(*args, **kwargs)
@@ -420,6 +461,11 @@ def _tool_logger(tool_name: str):
                 return out
             except Exception as e:
                 dur_ms = int((time.time() - start) * 1000)
+                error_details = (
+                    _create_error_metadata(e)
+                    if tool_name in _CREATE_OPERATIONS
+                    else {"error": str(e), "traceback": traceback.format_exc()}
+                )
                 logging_setup._log_event(
                     "tool_call",
                     request_id=request_id,
@@ -427,11 +473,24 @@ def _tool_logger(tool_name: str):
                     phase="error",
                     payload={
                         "duration_ms": dur_ms,
-                        "error": str(e),
-                        "traceback": traceback.format_exc(),
+                        **error_details,
                     },
                     level=logging.ERROR,
                 )
+                if tool_name in _CREATE_OPERATIONS and isinstance(e, oci.exceptions.ServiceError):
+                    details = _create_error_metadata(e)
+                    if e.code == "InvalidatedRetryToken":
+                        retry_guidance = (
+                            "Check whether the original create took effect. "
+                            "Use a fresh opc_retry_token only if another create is needed."
+                        )
+                    else:
+                        retry_guidance = "Reuse the same opc_retry_token if retrying."
+                    raise ToolError(
+                        f"OCI {tool_name} failed (status {details['status']}, "
+                        f"code {details['service_code']}, request ID {details['opc_request_id']}). "
+                        f"{retry_guidance}"
+                    ) from None
                 raise
             finally:
                 _MCP_PARTIAL_RESULT_CONTEXT.reset(partial_token)

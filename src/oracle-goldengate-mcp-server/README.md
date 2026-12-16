@@ -202,6 +202,10 @@ Optional variables are also supported:
 
 ## Tools
 
+Provision database connections through your GoldenGate administration workflow. Use `list_domains` and
+`list_connections` to discover existing aliases for Extract and Replicat operations. `OGG_PASSWORD_SECRET_OCID`
+supplies the MCP server's GoldenGate login credential.
+
 | Tool Name | Description |
 | --- | --- |
 | list_domains | Return the list of GoldenGate domains available in OCI GoldenGate deployment. |
@@ -214,7 +218,6 @@ Optional variables are also supported:
 | list_trails | Return the list of trails. |
 | get_extract_status | Return the status of an Extract. |
 | get_replicat_status | Return the status of a Replicat. |
-| create_connection | Create a credential store alias/connection. |
 | add_trandata_schema | Add TRANDATA at schema level, with configurable nonvalidated keys, scheduling columns, all-columns logging, and prepare CSN mode. |
 | add_trandata_table | Add TRANDATA at table level, with configurable primary-key, scheduling-column, all-columns logging, and prepare CSN mode options. |
 | create_extract | Create an Extract. |

@@ -172,7 +172,7 @@ Test-only helpers (used by functional tests; **not needed** for normal use):
    * ≥5 chars → **space-insensitive substring** + **similarity**
    * Aliases (e.g., `adb→autonomous database`, `oss→object storage`, `oke→kubernetes engine`)
    * `limit` **clamped to ≤20**; `max_pages` **clamped to 1–10**
-   * `require_priced=True` → keep only items with a positive unit price in the requested currency, looking past unpriced matches to fill `limit` (at most 3 SKU lookups per requested item)
+   * `require_priced=True` → keep only items with a positive unit price in the requested currency, looking past unpriced matches to fill `limit` (at most 3 SKU lookups per requested item; matches without a SKU are checked from the listing and do not use them)
    * Items with `value == 0` may include `note: "zero-price-or-free-tier-only"` if detected.
    * If the search stopped early, the result has `"incomplete": true` and an `incompleteReason`:
 

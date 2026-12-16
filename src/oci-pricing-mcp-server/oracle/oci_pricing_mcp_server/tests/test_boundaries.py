@@ -237,24 +237,70 @@ def test_search_require_priced_ignores_prices_without_a_currency(monkeypatch):
     assert detail_lookups == ["P00", "P01"]
 
 
-def test_search_require_priced_only_collects_the_lookup_budget_plus_one(monkeypatch):
+def test_search_require_priced_reads_matches_only_as_far_as_needed(monkeypatch):
     # A huge listing must not be deduplicated/simplified in full before the SKU lookups.
     items = _priced_listing([("USD", 10)] * 5000)
     _serve_listing(monkeypatch, items)
-    seen: list[int] = []
-    original = server._search_rows
+    simplified: list[str] = []
+    original = server.simplify
 
-    def search_rows(items, query, limit=12, prefer_currency=None):
-        seen.append(limit)
-        return original(items, query, limit, prefer_currency=prefer_currency)
+    def simplify(x, prefer_currency=None):
+        simplified.append(x.get("partNumber"))
+        return original(x, prefer_currency)
 
-    monkeypatch.setattr(server, "_search_rows", search_rows)
+    monkeypatch.setattr(server, "simplify", simplify)
 
     result = _search(limit=1)
 
-    assert seen == [1 * server.REQUIRE_PRICED_LOOKUP_FACTOR + 1]
     assert result["returned"] == 1
     assert "incomplete" not in result
+    # The first match from the listing, then the same SKU again from its detail response
+    assert simplified == ["P00", "P00"]
+
+
+def test_search_require_priced_keeps_a_labelled_price_next_to_an_unlabelled_copy(monkeypatch):
+    # Same SKU, name and value twice: first without a currency label, then labelled USD.
+    # simplify() shows both as USD, so deduplication must not drop the labelled one.
+    unlabelled, labelled = _priced_listing([("USD", 5), ("USD", 5)])
+    unlabelled["prices"][0].pop("currencyCode")
+    labelled["partNumber"] = unlabelled["partNumber"]
+    labelled["displayName"] = unlabelled["displayName"]
+    _serve_listing(monkeypatch, [unlabelled, labelled], empty_details=True)
+
+    result = _search(limit=1)
+
+    assert [(item["currencyCode"], item["value"]) for item in result["items"]] == [("USD", 5)]
+    assert "incomplete" not in result
+
+
+def test_search_require_priced_does_not_count_matches_without_a_sku(monkeypatch):
+    # Rows without a SKU never cause a SKU request, so they must not use up the lookup budget.
+    items = _priced_listing([("USD", 0)] * 3 + [("USD", 10)])
+    for item in items[:3]:
+        item["partNumber"] = None
+    detail_lookups = _serve_listing(monkeypatch, items)
+
+    result = _search(limit=1)
+
+    assert [item["partNumber"] for item in result["items"]] == ["P03"]
+    assert detail_lookups == ["P03"]
+    assert "incomplete" not in result
+
+
+def test_search_require_priced_flags_the_budget_only_when_a_lookup_was_needed(monkeypatch):
+    # Budget spent on 3 unpriced SKUs: the 4th SKU would need a 4th request, so the
+    # result says the search stopped early. Without a 4th match it is simply complete.
+    items = _priced_listing([("USD", 0)] * 3 + [("USD", 10)])
+    detail_lookups = _serve_listing(monkeypatch, items)
+
+    stopped = _search(limit=1)
+
+    assert detail_lookups == ["P00", "P01", "P02"]
+    assert stopped["returned"] == 0
+    assert stopped["incompleteReason"] == "lookup-budget-exhausted"
+
+    _serve_listing(monkeypatch, items[:3])
+    assert "incomplete" not in _search(limit=1)
 
 
 @pytest.mark.parametrize("missing", [{}, {"partNumber": None}, {"partNumber": ""}])

@@ -16,7 +16,9 @@ import difflib
 import os
 import re
 import unicodedata
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
+from itertools import islice
 from typing import Any, TypedDict
 from urllib.parse import urljoin, urlparse
 
@@ -281,17 +283,34 @@ _MIN_LONG_VARIANT_LENGTH = 5
 def _search_rows(
     items: list[dict[str, Any]],
     query: str,
-    limit: int = 12,
+    limit: int | None = 12,
     prefer_currency: str | None = None,
-) -> list[tuple[dict[str, Any], SimplifiedItem]]:
+    keep_currency_label: bool = False,
+) -> Iterable[tuple[dict[str, Any], SimplifiedItem]]:
     """
-    Fuzzy name search, returning each matched listing row with its simplified form:
+    Fuzzy name search, returning each matched listing row with its simplified form.
+
+    With `limit=None` the matches are produced lazily, one at a time, so a caller can stop
+    as soon as it has enough. `keep_currency_label` keeps two rows apart when they only
+    differ in whether their price carries a currency label (simplify() fills a missing
+    label with `prefer_currency`, which would otherwise make them look identical).
+
     - Short variants require whole-word matches to reduce false hits.
     - Long variants use space-insensitive substring or similarity matching (≥0.90).
     - Expand aliases only when query == alias or query == full name or query contains full name.
     - If query intends 'Autonomous Database', require both 'autonomous' and 'database'.
     - On return, pass each hit through simplify(..., prefer_currency) so items[*].currencyCode is always populated.
     """
+    rows = _iter_search_rows(items, query, prefer_currency, keep_currency_label)
+    return rows if limit is None else list(islice(rows, limit))
+
+
+def _iter_search_rows(
+    items: list[dict[str, Any]],
+    query: str,
+    prefer_currency: str | None,
+    keep_currency_label: bool,
+) -> Iterator[tuple[dict[str, Any], SimplifiedItem]]:
     qn = norm(query)
 
     # Intent: Autonomous Database?
@@ -311,7 +330,7 @@ def _search_rows(
     ]
     long_variants = [v for v in variants if len(v) >= _MIN_LONG_VARIANT_LENGTH]
 
-    res: list[tuple[dict[str, Any], SimplifiedItem]] = []
+    seen: set[tuple[Any, ...]] = set()
     for it in items:
         fields = [
             str(it.get(k, ""))
@@ -333,11 +352,12 @@ def _search_rows(
         )
         if hit:
             sm = simplify(it, prefer_currency)
-            if all(sm != seen for _, seen in res):
-                res.append((it, sm))
-                if len(res) >= limit:
-                    break
-    return res
+            key: tuple[Any, ...] = tuple(sorted(sm.items(), key=lambda kv: kv[0]))
+            if keep_currency_label:
+                key += (_pick_price(it, prefer_currency)[2],)
+            if key not in seen:
+                seen.add(key)
+                yield it, sm
 
 
 def search_items(
@@ -596,24 +616,29 @@ async def pricing_search_name_impl(
     try:
         async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
             items = [it async for it in iter_all(client, cur, pages)]
-            # require_priced drops unpriced hits, so look past the first `limit` matches to
-            # fill the result, but only up to a fixed number of SKU lookups. One extra
-            # candidate tells whether the budget cut the scan short.
-            budget = lim * REQUIRE_PRICED_LOOKUP_FACTOR if require_priced else lim
-            candidates = _search_rows(
-                items, q, budget + 1 if require_priced else lim, prefer_currency=cur
+            # require_priced drops unpriced hits, so it reads matches one at a time past the
+            # first `limit`, until `limit` priced items are found or the SKU lookup budget is
+            # spent. Only matches that need a SKU request use the budget.
+            budget = lim * REQUIRE_PRICED_LOOKUP_FACTOR
+            candidates = (
+                _search_rows(items, q, None, prefer_currency=cur, keep_currency_label=True)
+                if require_priced
+                else _search_rows(items, q, lim, prefer_currency=cur)
             )
-            hits = candidates[:budget]
 
             # Enrich each hit via SKU endpoint to pick the most precise price in requested currency
             enriched: list[dict[str, Any]] = []
             lookup_failed = False
-            for raw, sm in hits:
-                if len(enriched) >= lim:
-                    break
+            budget_exhausted = False
+            lookups = 0
+            for raw, sm in candidates:
                 pn = sm.get("partNumber")
                 got = sm
                 if pn and not lookup_failed:
+                    if require_priced and lookups >= budget:
+                        budget_exhausted = True
+                        break
+                    lookups += 1
                     try:
                         detail = await fetch(client, API, {"partNumber": pn, "currencyCode": cur})
                     except httpx.HTTPError:
@@ -636,6 +661,8 @@ async def pricing_search_name_impl(
 
                 if not require_priced or _has_positive_price(raw, cur):
                     enriched.append(got)
+                    if len(enriched) >= lim:
+                        break
 
             result: dict[str, Any] = {
                 "kind": "search",
@@ -645,7 +672,6 @@ async def pricing_search_name_impl(
                 "items": enriched,
                 "note": "fuzzy search; per-item price enriched via SKU endpoint",
             }
-            budget_exhausted = len(enriched) < lim and len(candidates) > budget
             if lookup_failed or budget_exhausted:
                 result["incomplete"] = True
                 result["incompleteReason"] = (
@@ -720,7 +746,7 @@ async def pricing_search_name(
       - {"kind":"search", "query", "currency", "returned", "items":[...], "note":"fuzzy search; per-item price enriched via SKU endpoint", "incomplete"?, "incompleteReason"?}
       - "incomplete" (true) is present only when the search stopped early; "incompleteReason" then says why:
           - "lookup-budget-exhausted": require_priced found fewer than `limit` priced items within its SKU lookup budget
-            (3 lookups per requested item). More priced matches may exist; use a more specific query or a higher limit.
+            (3 lookups per requested item; matches without a SKU do not use it). More priced matches may exist; use a more specific query or a higher limit.
           - "sku-lookup-failed": an SKU lookup failed over HTTP. That item and the ones after it were not looked up by SKU
             and keep their price from the listing. Retry to get the per-SKU prices.
       - Fewer than `limit` items without "incomplete" means there were no more matches in the listing pages read (see max_pages).

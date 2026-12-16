@@ -545,11 +545,22 @@ class TestOciPricingMcpServer(PricingTestCase):
                 module, "iter_all", fake_iter_all
             ), mock.patch.object(
                 module,
-                "search_items",
+                "_search_rows",
                 return_value=[
-                    {"partNumber": "PN1", "currencyCode": "USD"},
-                    {"partNumber": "PN2", "currencyCode": "USD"},
-                    {"displayName": "No SKU", "model": "PAYG", "value": "not-number"},
+                    ({"partNumber": "PN1"}, {"partNumber": "PN1", "currencyCode": "USD"}),
+                    ({"partNumber": "PN2"}, {"partNumber": "PN2", "currencyCode": "USD"}),
+                    (
+                        {
+                            "displayName": "No SKU",
+                            "prices": [
+                                {
+                                    "currencyCode": "USD",
+                                    "prices": [{"model": "PAYG", "value": "not-number"}],
+                                }
+                            ],
+                        },
+                        {"displayName": "No SKU", "model": "PAYG", "value": "not-number"},
+                    ),
                 ],
             ), mock.patch.object(module, "fetch", detail_fetch), mock.patch.object(
                 module, "_enrich_with_alt_currency_if_zero", identity_enrich
@@ -568,8 +579,8 @@ class TestOciPricingMcpServer(PricingTestCase):
                 module, "iter_all", fake_iter_all
             ), mock.patch.object(
                 module,
-                "search_items",
-                return_value=[{"partNumber": "PN1", "currencyCode": "USD"}],
+                "_search_rows",
+                return_value=[({"partNumber": "PN1"}, {"partNumber": "PN1", "currencyCode": "USD"})],
             ), mock.patch.object(module, "fetch", detail_fetch), mock.patch.object(
                 module,
                 "simplify",

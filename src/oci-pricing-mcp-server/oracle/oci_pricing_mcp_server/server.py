@@ -278,14 +278,14 @@ _MIN_VARIANT_LENGTH = 3
 _MIN_LONG_VARIANT_LENGTH = 5
 
 
-def search_items(
+def _search_rows(
     items: list[dict[str, Any]],
     query: str,
     limit: int = 12,
     prefer_currency: str | None = None,
-) -> list[SimplifiedItem]:
+) -> list[tuple[dict[str, Any], SimplifiedItem]]:
     """
-    Fuzzy name search:
+    Fuzzy name search, returning each matched listing row with its simplified form:
     - Short variants require whole-word matches to reduce false hits.
     - Long variants use space-insensitive substring or similarity matching (≥0.90).
     - Expand aliases only when query == alias or query == full name or query contains full name.
@@ -311,7 +311,7 @@ def search_items(
     ]
     long_variants = [v for v in variants if len(v) >= _MIN_LONG_VARIANT_LENGTH]
 
-    res: list[SimplifiedItem] = []
+    res: list[tuple[dict[str, Any], SimplifiedItem]] = []
     for it in items:
         fields = [
             str(it.get(k, ""))
@@ -333,11 +333,21 @@ def search_items(
         )
         if hit:
             sm = simplify(it, prefer_currency)
-            if sm not in res:
-                res.append(sm)
+            if all(sm != seen for _, seen in res):
+                res.append((it, sm))
                 if len(res) >= limit:
                     break
     return res
+
+
+def search_items(
+    items: list[dict[str, Any]],
+    query: str,
+    limit: int = 12,
+    prefer_currency: str | None = None,
+) -> list[SimplifiedItem]:
+    """Fuzzy name search returning only the simplified hits (see _search_rows)."""
+    return [sm for _, sm in _search_rows(items, query, limit, prefer_currency)]
 
 
 # -------------------- tiny utils --------------------
@@ -590,21 +600,19 @@ async def pricing_search_name_impl(
             # fill the result, but only up to a fixed number of SKU lookups. One extra
             # candidate tells whether the budget cut the scan short.
             budget = lim * REQUIRE_PRICED_LOOKUP_FACTOR if require_priced else lim
-            candidates = search_items(
+            candidates = _search_rows(
                 items, q, budget + 1 if require_priced else lim, prefer_currency=cur
             )
             hits = candidates[:budget]
-            raw_by_part_number = {it.get("partNumber"): it for it in items}
 
             # Enrich each hit via SKU endpoint to pick the most precise price in requested currency
             enriched: list[dict[str, Any]] = []
             lookup_failed = False
-            for sm in hits:
+            for raw, sm in hits:
                 if len(enriched) >= lim:
                     break
                 pn = sm.get("partNumber")
                 got = sm
-                raw = raw_by_part_number.get(pn, {})
                 if pn and not lookup_failed:
                     try:
                         detail = await fetch(client, API, {"partNumber": pn, "currencyCode": cur})
@@ -615,6 +623,7 @@ async def pricing_search_name_impl(
                     else:
                         det_items = detail.get("items") or []
                         if det_items:
+                            # Replace the checked and the displayed price together
                             raw = det_items[0]
                             got = simplify(raw, cur)
                             if not got.get("currencyCode"):
@@ -708,7 +717,13 @@ async def pricing_search_name(
       - require_priced (bool, optional): If true, only return items with a positive unit price in the requested currency.
 
     Returns:
-      - {"kind":"search", "query", "currency", "returned", "items":[...], "note":"fuzzy search; per-item price enriched via SKU endpoint"}
+      - {"kind":"search", "query", "currency", "returned", "items":[...], "note":"fuzzy search; per-item price enriched via SKU endpoint", "incomplete"?, "incompleteReason"?}
+      - "incomplete" (true) is present only when the search stopped early; "incompleteReason" then says why:
+          - "lookup-budget-exhausted": require_priced found fewer than `limit` priced items within its SKU lookup budget
+            (3 lookups per requested item). More priced matches may exist; use a more specific query or a higher limit.
+          - "sku-lookup-failed": an SKU lookup failed over HTTP. That item and the ones after it were not looked up by SKU
+            and keep their price from the listing. Retry to get the per-SKU prices.
+      - Fewer than `limit` items without "incomplete" means there were no more matches in the listing pages read (see max_pages).
       - On error: {"kind":"error", ...}
 
     Notes:

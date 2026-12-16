@@ -157,7 +157,7 @@ def _priced_listing(prices):
     ]
 
 
-def _serve_listing(monkeypatch, items, fail_part_number=None):
+def _serve_listing(monkeypatch, items, fail_part_number=None, empty_details=False):
     """Answer listing and SKU requests from `items`; return the SKU lookups made."""
     monkeypatch.setattr(server, "DEFAULT_CCY", "USD")
     monkeypatch.setattr(server, "ALT_CCY", None)
@@ -171,6 +171,8 @@ def _serve_listing(monkeypatch, items, fail_part_number=None):
             if params["partNumber"] == fail_part_number:
                 raise httpx.ConnectError("connection refused", request=httpx.Request("GET", url))
             found = [item for item in items if item["partNumber"] == params["partNumber"]]
+            if empty_details:
+                found = []
         return httpx.Response(200, json={"items": found}, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
@@ -240,19 +242,60 @@ def test_search_require_priced_only_collects_the_lookup_budget_plus_one(monkeypa
     items = _priced_listing([("USD", 10)] * 5000)
     _serve_listing(monkeypatch, items)
     seen: list[int] = []
-    original = server.search_items
+    original = server._search_rows
 
-    def search_items(items, query, limit=12, prefer_currency=None):
+    def search_rows(items, query, limit=12, prefer_currency=None):
         seen.append(limit)
         return original(items, query, limit, prefer_currency=prefer_currency)
 
-    monkeypatch.setattr(server, "search_items", search_items)
+    monkeypatch.setattr(server, "_search_rows", search_rows)
 
     result = _search(limit=1)
 
     assert seen == [1 * server.REQUIRE_PRICED_LOOKUP_FACTOR + 1]
     assert result["returned"] == 1
     assert "incomplete" not in result
+
+
+@pytest.mark.parametrize("missing", [{}, {"partNumber": None}, {"partNumber": ""}])
+def test_search_require_priced_checks_each_row_without_a_sku_on_its_own(monkeypatch, missing):
+    # Rows without a SKU share the same (missing) key: the Storage price must not make the
+    # zero-priced Compute row look priced, nor the zero-priced Storage row hide a real price.
+    free, priced, unrelated, unrelated_free = _priced_listing(
+        [("USD", 0), ("USD", 7), ("USD", 9), ("USD", 0)]
+    )
+    unrelated["displayName"] = unrelated_free["displayName"] = "Storage"
+    items = [free, priced, unrelated, unrelated_free]
+    for item in items:
+        del item["partNumber"]
+        item.update(missing)
+    detail_lookups = _serve_listing(monkeypatch, items)
+
+    result = _search()
+
+    assert [(item["displayName"], item["value"]) for item in result["items"]] == [
+        ("Compute Shape 1", 7)
+    ]
+    assert detail_lookups == []
+
+
+@pytest.mark.parametrize("failure", [{"empty_details": True}, {"fail_part_number": "P00"}])
+@pytest.mark.parametrize(
+    ("matched", "other", "expected"),
+    [("EUR", "USD", []), ("USD", "EUR", [("USD", 1)])],
+)
+def test_search_require_priced_checks_the_matched_row_of_a_duplicate_sku(
+    monkeypatch, matched, other, expected, failure
+):
+    # Same SKU on two listing rows and no SKU detail: the price shown and the price checked
+    # must both come from the row that matched the query.
+    items = _priced_listing([(matched, 1), (other, 2)])
+    items[1].update(partNumber="P00", displayName="Storage")
+    _serve_listing(monkeypatch, items, **failure)
+
+    result = _search()
+
+    assert [(item["currencyCode"], item["value"]) for item in result["items"]] == expected
 
 
 def test_search_keeps_collected_prices_when_a_sku_lookup_fails(monkeypatch):

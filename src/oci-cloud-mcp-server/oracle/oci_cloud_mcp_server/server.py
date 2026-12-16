@@ -12,6 +12,7 @@ import re
 from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import lru_cache
 from itertools import islice
 from logging import Logger
@@ -416,24 +417,55 @@ def _inspect_method(method: Callable[..., Any]) -> Tuple[Optional[inspect.Signat
     return signature, doc
 
 
+_RETIREMENT_NOTICE = re.compile(
+    r"(?:deprecated[.:]? )?this (?:api|operation|method) "
+    r"(?:was deprecated(?: [a-z]+ [0-9]{4})? and )?"
+    r"(?P<notice>is no longer functional|was retired|has been retired|is retired|will be retired)"
+    r"(?: (?:as of |on )?(?P<date>.+))?",
+    re.IGNORECASE,
+)
+
+
+def _retirement_notice(summary: str) -> Dict[str, str]:
+    # Only accept a complete operation-level notice, never a mention in parameter docs.
+    text = " ".join(summary.replace("*", "").split()).rstrip(".!")
+    match = _RETIREMENT_NOTICE.fullmatch(text)
+    if not match:
+        return {}
+    date_text = match["date"]
+    if not date_text:
+        return {} if match["notice"].lower() == "will be retired" else {"status": "retired"}
+
+    date_text = re.sub(r"(?<=[0-9])(?:st|nd|rd|th)\b", "", date_text, flags=re.IGNORECASE)
+    for fmt in ("%Y-%m-%d", "%B %d, %Y", "%b %d, %Y", "%d %b %Y", "%A, %d %b %Y %H:%M:%S GMT"):
+        try:
+            retirement = datetime.strptime(date_text, fmt).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        return {
+            "status": "retired" if retirement <= datetime.now(UTC) else "deprecated",
+            "retirement_date": retirement.date().isoformat(),
+        }
+    return {}
+
+
 def _operation_info(cls: type, name: str, doc: str) -> Dict[str, Any]:
     summary = doc.strip().partition("\n")[0]
     info: Dict[str, Any] = {"summary": summary}
-    # Only these confirmed SDK notices establish retirement. Generic deprecation
-    # and scheduled retirements do not establish that an endpoint has shut down.
-    if cls.__module__ == "oci.opsi.operations_insights_client" and summary == (
-        "This API was deprecated May 2024 and is no longer functional as of May 31st, 2025."
-    ):
-        info["lifecycle"] = {"status": "retired", "retirement_date": "2025-05-31"}
-    elif cls.__module__ == "oci.ai_language.ai_service_language_client" and summary == (
-        "**Deprecated**: This API will be retired Tuesday, 10 Oct 2023 00:00:00 GMT."
-    ):
-        lifecycle = {"status": "retired", "retirement_date": "2023-10-10"}
+    lifecycle = _retirement_notice(summary)
+    if lifecycle:
         replacement = f"batch_{name}"
-        sdk_name = _snake_to_camel(replacement)
-        if f"batch API, `{sdk_name}`" in doc and inspect.isfunction(getattr(cls, replacement, None)):
+        sdk_name = re.escape(_snake_to_camel(replacement))
+        # Only suggest a batch method explicitly recommended by the SDK on this client.
+        recommendation = (
+            rf"(?:we recommend you replace this API with|use) (?:the )?batch API[,:]?\s+`?{sdk_name}\b"
+        )
+        guidance = " ".join(doc.partition("\n")[2].split())
+        if re.match(recommendation, guidance, re.IGNORECASE) and inspect.isfunction(
+            inspect.getattr_static(cls, replacement, None)
+        ):
             lifecycle["replacement_operation"] = replacement
-            info["summary"] = f"Retired on 2023-10-10. Use {replacement} with its batch request model."
+            info["summary"] = f"{summary} Use {replacement} with its batch request model."
         info["lifecycle"] = lifecycle
     elif re.match(
         r"(?:\*{0,2}deprecated(?:[.:*]|$)|this api (?:was|is|has been) deprecated\b)",
@@ -1359,7 +1391,7 @@ def describe_oci_operation(
 @mcp.tool(
     description=(
         "Invoke an OCI Python SDK client method by fully-qualified client class and operation name. "
-        "This is a thin wrapper over the OCI Python SDK call. Equivalent Python "
+        "Lifecycle warnings in result_meta.lifecycle never block or redirect explicit calls. Equivalent Python "
         "`oci.core.ComputeClient.list_instances(compartment_id='...')` maps to "
         "`client_fqn='oci.core.ComputeClient', operation='list_instances', "
         "params={'compartment_id': '...'}`. The default result_mode='auto' keeps list, summarize, and paginated results compact."
@@ -1388,6 +1420,7 @@ def invoke_oci_api(
     ] = "auto",
 ) -> dict:
     validated_method = None
+    lifecycle = None
     response_metadata = _ResponseMetadata()
     try:
         if max_results is not None and max_results < 1:
@@ -1405,20 +1438,11 @@ def invoke_oci_api(
         validated_method = _resolve_public_client_method(validated_class, client_fqn, operation)
 
         _, doc = _inspect_method(validated_method)
-        lifecycle = _operation_info(validated_class, operation, doc).get("lifecycle", {})
-        if lifecycle.get("status") == "retired":
-            message = f"{operation} was retired on {lifecycle['retirement_date']}."
+        lifecycle = _operation_info(validated_class, operation, doc).get("lifecycle")
+        if lifecycle:
+            lifecycle["warning"] = f"The SDK marks {operation} as {lifecycle['status']}."
             if replacement := lifecycle.get("replacement_operation"):
-                message += f" Use describe_oci_operation for {replacement} to build its batch request."
-            else:
-                message += " No direct replacement is known. Check list_client_operations for alternatives."
-            return {
-                "client": client_fqn,
-                "operation": operation,
-                "params": params or {},
-                "error": message,
-                "lifecycle": lifecycle,
-            }
+                lifecycle["warning"] += f" See describe_oci_operation for {replacement}."
 
         input_params = params or {}
         _validate_model_hints(input_params, _import_models_module_from_client_fqn(client_fqn))
@@ -1467,6 +1491,7 @@ def invoke_oci_api(
             "truncated": has_more_results,
             **(response_metadata.receipt or {}),
             **response_metadata.pagination,
+            **({"lifecycle": lifecycle} if lifecycle else {}),
         }
         if max_results is not None:
             result_meta["max_results"] = max_results
@@ -1511,6 +1536,8 @@ def invoke_oci_api(
             error_result["opc_request_id"] = response_metadata.request_id
             error_result["result_meta"] = {**response_metadata.receipt, "response_shaping_failed": True}
             error_result["error"] = f"OCI returned a response, but local response shaping failed. {exc}"
+        if lifecycle:
+            error_result.setdefault("result_meta", {})["lifecycle"] = lifecycle
         if isinstance(exc, FieldProjectionError):
             error_result["requested_fields"] = exc.requested_fields
             error_result["available_fields"] = exc.available_fields

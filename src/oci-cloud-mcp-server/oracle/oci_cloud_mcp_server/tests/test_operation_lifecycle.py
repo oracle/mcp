@@ -1,5 +1,9 @@
 """Exercise Cloud discovery against the pinned SDK without contacting OCI."""
 
+import inspect
+from unittest.mock import Mock
+
+import oci
 import pytest
 
 from oracle.oci_cloud_mcp_server import server
@@ -67,24 +71,106 @@ def test_deprecation_is_not_retirement(monkeypatch):
     monkeypatch.setattr(server, "_get_client_class", lambda name: ExampleClient)
     monkeypatch.setattr(server, "_import_client", lambda name: ExampleClient())
     monkeypatch.setattr(server, "_import_models_module_from_client_fqn", lambda name: None)
-    assert server.invoke_oci_api("oci.example.ExampleClient", "list_items", result_mode="full")["data"] == [
-        "item"
-    ]
+    result = server.invoke_oci_api("oci.example.ExampleClient", "list_items", result_mode="full")
+    assert result["data"] == ["item"]
+    assert result["result_meta"]["lifecycle"]["status"] == "deprecated"
+    assert "deprecated" in result["result_meta"]["lifecycle"]["warning"]
     matches = server.find_oci_api("list items", "oci.example.ExampleClient")["matches"]
     assert matches[0]["operation"] == "list_items"
     assert matches[0]["lifecycle"] == {"status": "deprecated"}
     assert "lifecycle" not in server.find_oci_api("list other", "oci.example.ExampleClient")["matches"][0]
 
 
+def mock_sdk_transport(monkeypatch, client):
+    # Run the real SDK methods without loading credentials or contacting OCI.
+    sdk = object.__new__(server._get_client_class(client))
+    sdk.base_client = Mock()
+    sdk.base_client.get_preferred_retry_strategy.return_value = oci.retry.NoneRetryStrategy()
+    sdk.retry_strategy = sdk.circuit_breaker_callback = None
+    monkeypatch.setattr(server, "_import_client", lambda fqn: sdk)
+    return sdk.base_client.call_api
+
+
 @pytest.mark.parametrize("client", RETIRED)
-def test_retired_invocation_stops_before_client_creation(client, monkeypatch):
-    monkeypatch.setattr(server, "_import_client", lambda name: pytest.fail("constructed a client"))
-    for name in RETIRED[client]:
-        result = server.invoke_oci_api(client, name)
-        assert "retired" in result["error"]
-        assert result["lifecycle"]["status"] == "retired"
+@pytest.mark.parametrize("wording", ["original", "punctuation", "reworded", "unknown", "missing"])
+def test_lifecycle_never_blocks_or_redirects_sdk_calls(client, wording, monkeypatch):
+    transport = mock_sdk_transport(monkeypatch, client)
+    cls = server._get_client_class(client)
+    for name in sorted(RETIRED[client]):
+        method = getattr(cls, name)
+        if wording == "punctuation":
+            monkeypatch.setattr(method, "__doc__", inspect.getdoc(method).replace(".\n", "!\n", 1))
+        elif wording == "reworded":
+            notice = "This operation was retired on 2025-05-31."
+            if client == LANGUAGE:
+                notice = f"This API was retired on October 10, 2023.\nUse the batch API: Batch{server._snake_to_camel(name)}."
+            monkeypatch.setattr(method, "__doc__", notice)
+        elif wording in ("unknown", "missing"):
+            monkeypatch.setattr(method, "__doc__", "Documentation changed." if wording == "unknown" else None)
+        params = {
+            key: {"text": "example"} if key.endswith("_details") else "example"
+            for key, param in inspect.signature(method).parameters.items()
+            if key != "self" and param.kind == inspect.Parameter.POSITIONAL_OR_KEYWORD
+        }
+        transport.reset_mock()
+        transport.return_value = oci.response.Response(200, {"opc-request-id": "req"}, {"value": 1}, None)
+        result = server.invoke_oci_api(client, name, params, result_mode="full")
+        transport.assert_called_once()
+        assert transport.call_args.kwargs["operation_name"] == name
+        assert result["data"] == {"value": 1}
+        assert result["opc_request_id"] == "req"
+        if wording in ("unknown", "missing"):
+            assert "lifecycle" not in result["result_meta"]
+            continue
+        lifecycle = result["result_meta"]["lifecycle"]
+        assert lifecycle["status"] == "retired"
+        assert "retired" in lifecycle["warning"]
+        assert lifecycle["retirement_date"] == ("2023-10-10" if client == LANGUAGE else "2025-05-31")
         if client == LANGUAGE:
-            assert f"batch_{name}" in result["error"]
+            assert lifecycle["replacement_operation"] == f"batch_{name}"
+
+
+@pytest.mark.parametrize("sdk_failure", [True, False])
+def test_advisory_preserves_sdk_and_projection_errors(monkeypatch, sdk_failure):
+    transport = mock_sdk_transport(monkeypatch, LANGUAGE)
+    if sdk_failure:
+        transport.side_effect = RuntimeError("service unavailable")
+    else:
+        transport.return_value = oci.response.Response(202, {"Location": "/status"}, None, None)
+    result = server.invoke_oci_api(
+        LANGUAGE,
+        "detect_language_entities",
+        {"detect_language_entities_details": {"text": "example"}},
+        fields=["id"],
+    )
+    transport.assert_called_once()
+    meta = result["result_meta"]
+    assert meta["lifecycle"]["replacement_operation"] == "batch_detect_language_entities"
+    if sdk_failure:
+        assert result["error"] == "service unavailable"
+        assert "response_shaping_failed" not in meta
+    else:
+        assert "local response shaping failed" in result["error"]
+        assert meta["response_shaping_failed"] and meta["location"] == "/status"
+
+
+@pytest.mark.parametrize(
+    ("doc", "status"),
+    [
+        ("This API is no longer functional.", "retired"),
+        ("This operation was retired on 2023-10-10.", "retired"),
+        ("This API will be retired on October 10, 2023.", "retired"),
+        ("This API will be retired on 2999-10-10.", "deprecated"),
+        ("This API will be retired on 2023-02-31.", None),
+        ("This API may be retired.", None),
+        ("This API is no longer functional in one region.", None),
+        ("Returns records. This API was retired on 2023-10-10.", None),
+        ("The optional parameter was retired on 2023-10-10.", None),
+    ],
+)
+def test_only_explicit_operation_notices_affect_discovery(doc, status):
+    info = server._operation_info(object, "get_example", doc)
+    assert info.get("lifecycle", {}).get("status") == status
 
 
 @pytest.mark.parametrize(
@@ -216,3 +302,15 @@ def test_retirement_lookup_does_not_discard_words_in_a_query():
     query = "detect-cloud-language-entities"
     assert "lifecycle" not in server.find_oci_api(query, LANGUAGE, limit=1)
     assert "lifecycle" not in server.list_client_operations(LANGUAGE, query=query, limit=1)
+
+
+def test_replacement_requires_recommendation_and_existing_method():
+    class ExampleClient:
+        def batch_detect_entities(self):
+            pass
+
+    notice = "This API is retired.\n"
+    unrelated = notice + "Do not use the batch API, BatchDetectEntities."
+    missing = notice + "Use the batch API, BatchDetectEntities."
+    for cls, doc in [(ExampleClient, unrelated), (object, missing)]:
+        assert server._operation_info(cls, "detect_entities", doc)["lifecycle"] == {"status": "retired"}

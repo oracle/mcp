@@ -96,7 +96,7 @@ Response (shape):
 
 When a query names a hidden retired method, the top-level `lifecycle` describes the requested method. The result list contains only its verified replacement, or is empty if none is known. For example, `detect_language_entities` returns `batch_detect_language_entities`, while `summarize_sql_statistics` returns no matches. For searches across clients, a visible method with the same name takes precedence.
 
-Recognized notices add `lifecycle.status` (`deprecated` or `retired`). Retired methods include `lifecycle.retirement_date` and, when verified in the SDK, `lifecycle.replacement_operation`. For example, describe `batch_detect_language_entities` to build its batch request with `batch_detect_language_entities_details.documents`. Cloud does not translate legacy requests automatically. Missing lifecycle metadata does not guarantee service availability.
+Cloud reads explicit deprecation and retirement notices in SDK method documentation. Recognized notices add `lifecycle.status` (`deprecated` or `retired`), a retirement date when available, and `lifecycle.replacement_operation` when the SDK recommends an available batch method. A future retirement date leaves the method visible as deprecated. For example, describe `batch_detect_language_entities` to build its batch request with `batch_detect_language_entities_details.documents`. Cloud does not translate legacy requests automatically. Missing lifecycle metadata does not guarantee service availability.
 
 ### find_oci_api
 
@@ -131,7 +131,9 @@ This is the fastest way to learn:
 
 ### invoke_oci_api
 
-Confirmed retired operations return an error and lifecycle metadata before Cloud constructs an OCI client. Deprecated methods remain callable unless their retirement is confirmed.
+Lifecycle guidance is advisory. Explicit calls to deprecated or retired methods follow the same validation and SDK execution path as other calls. Cloud never redirects a request to a replacement. The service may reject a retired operation.
+
+When Cloud recognizes a notice, `result_meta.lifecycle` includes a warning, status and any known retirement date or verified replacement. The warning accompanies the original result or error, including when local field selection fails. Missing or unrecognized SDK notices leave the method discoverable and callable without a lifecycle warning.
 
 - client_fqn: Fully-qualified client class name, e.g. `oci.core.ComputeClient`
 - operation: Client method/operation, e.g. `list_instances`, `get_instance`, `launch_instance`, etc.

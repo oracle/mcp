@@ -2,12 +2,9 @@
 
 ## Unreleased
 
-### Breaking Changes
-
-- `invoke_oci_api` rejects the 12 confirmed retired Operations Insights and AI Language methods before contacting OCI. Use the suggested Language batch methods with their own request models. The Operations Insights methods have no known direct replacements.
-
 ### Added
 
+- `invoke_oci_api` forwards explicit calls to deprecated and retired SDK methods and includes advisory warnings in `result_meta.lifecycle` on results and errors when the SDK notice is recognized.
 - `invoke_oci_api` now returns available HTTP status, work request ID, Location and Retry-After values in `result_meta`, including status links for IoT raw commands.
 
 ### Changed

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `invoke_oci_api` now returns available HTTP status, work request ID, Location and Retry-After values in `result_meta`, including status links for IoT raw commands.
+
 ### Fixed
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.

@@ -868,3 +868,28 @@ class TestModelTypeCoercion:
         assert inst._data["ocpus"] == 2
         assert inst._data["is_enabled"] is True
         assert inst._data["tags"] == ["1", "blue"]
+
+
+@pytest.mark.asyncio
+async def test_async_response_metadata(monkeypatch):
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def invoke_raw_command(self):
+            return SimpleNamespace(data=None, status=201, headers={
+                "Opc-Request-Id": "request", "OPC-WORK-REQUEST-ID": "work",
+                "Location": "/rawCommandData/123", "Retry-After": "10", "Set-Cookie": "private",
+            })
+
+    _patch_fake_invoke_client(monkeypatch, FakeClient)
+    async with Client(mcp) as client:
+        result = (await client.call_tool("invoke_oci_api", {
+            "client_fqn": "oci.fake.FakeClient", "operation": "invoke_raw_command",
+        })).data
+    assert result["data"] is None
+    assert result["opc_request_id"] == "request"
+    assert result["result_meta"] == {
+        "result_mode": "full", "pagination_used": False, "has_more_results": False, "truncated": False,
+        "http_status": 201, "location": "/rawCommandData/123", "retry_after": "10", "opc_work_request_id": "work",
+    }

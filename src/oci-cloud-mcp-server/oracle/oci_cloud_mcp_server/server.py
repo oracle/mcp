@@ -9,6 +9,7 @@ import inspect
 import json
 import os
 import re
+from collections.abc import Mapping
 from copy import copy
 from functools import lru_cache
 from itertools import islice
@@ -955,13 +956,32 @@ def _align_params_to_signature(
     return _normalize_details_param_alias(params, operation_name, accepted_param_names=param_names)
 
 
+def _record_response_metadata(response: Any, metadata: Optional[Dict[str, Any]]) -> Optional[str]:
+    status = getattr(response, "status", None)
+    if metadata is not None and type(status) is int:
+        metadata["http_status"] = status
+    headers = getattr(response, "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+    request_id = None
+    for key, value in headers.items():
+        if not isinstance(key, str) or not isinstance(value, str) or not value.strip():
+            continue
+        name = key.lower()
+        if name == "opc-request-id":
+            request_id = value
+        elif metadata is not None and name in {"opc-work-request-id", "location", "retry-after"}:
+            metadata[name.replace("-", "_")] = value
+    return request_id
+
+
 def _call_with_pagination_if_applicable(
     method: Callable[..., Any],
     params: Dict[str, Any],
     operation_name: str,
     max_results: Optional[int] = None,
     uses_pagination: Optional[bool] = None,
-    pagination_metadata: Optional[Dict[str, Any]] = None,
+    response_metadata: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Any, Optional[str], bool]:
     if uses_pagination is None:
         uses_pagination = _supports_pagination(method, operation_name)
@@ -1002,13 +1022,13 @@ def _call_with_pagination_if_applicable(
                     raise ValueError("Pagination response changed from a collection to a non-collection")
                 # A page/limit argument does not imply a collection response.
                 # Keep aggregate/scalar payloads intact and expose any continuation.
-                if pagination_metadata is not None:
-                    pagination_metadata["collection_paginated"] = False
+                if response_metadata is not None:
+                    response_metadata["collection_paginated"] = False
                     if getattr(call_result, "next_page", None):
-                        pagination_metadata["next_page"] = call_result.next_page
+                        response_metadata["next_page"] = call_result.next_page
                 return (
                     response_data,
-                    getattr(call_result, "headers", {}).get("opc-request-id"),
+                    _record_response_metadata(call_result, response_metadata),
                     bool(getattr(call_result, "has_next_page", False)),
                 )
             collection_seen = True
@@ -1077,8 +1097,8 @@ def _call_with_pagination_if_applicable(
             if remaining_items is not None and remaining_items <= 0:
                 more_results_available = more_results_available or next_value is not None
                 # A backend token cannot resume records discarded within a page.
-                if pagination_metadata is not None and next_value is not None and current_count <= available_slots:
-                    pagination_metadata[next_param] = next_value
+                if response_metadata is not None and next_value is not None and current_count <= available_slots:
+                    response_metadata[next_param] = next_value
                 break
             if next_value is None:
                 break
@@ -1105,14 +1125,9 @@ def _call_with_pagination_if_applicable(
             data = native_envelope
         else:
             data = aggregated_results
-        if pagination_metadata is not None and page_metadata:
-            pagination_metadata["page_metadata"] = page_metadata
-        has_more = more_results_available
-        try:
-            opc_request_id = response.headers.get("opc-request-id")
-        except Exception:
-            opc_request_id = None
-        return data, opc_request_id, has_more
+        if response_metadata is not None and page_metadata:
+            response_metadata["page_metadata"] = page_metadata
+        return data, _record_response_metadata(response, response_metadata), more_results_available
 
     call_params = _normalize_details_param_alias(params, operation_name)
 
@@ -1140,11 +1155,7 @@ def _call_with_pagination_if_applicable(
             raise
 
     data = response.data if hasattr(response, "data") else response
-    try:
-        opc_request_id = response.headers.get("opc-request-id")
-    except Exception:
-        opc_request_id = None
-    return data, opc_request_id, False
+    return data, _record_response_metadata(response, response_metadata), False
 
 
 def _build_param_error_hints(
@@ -1338,16 +1349,16 @@ def invoke_oci_api(
         uses_pagination = _supports_pagination(method, operation)
         logger.debug(f"invoke_oci_api final_params keys: {list(final_params.keys())}")
         logger.debug(f"op: {operation}")
-        pagination_metadata: Dict[str, Any] = {}
+        response_metadata: Dict[str, Any] = {}
         data, opc_request_id, has_more_results = _call_with_pagination_if_applicable(
             method,
             final_params,
             operation,
             max_results,
             uses_pagination=uses_pagination,
-            pagination_metadata=pagination_metadata,
+            response_metadata=response_metadata,
         )
-        if pagination_metadata.pop("collection_paginated", True) is False:
+        if response_metadata.pop("collection_paginated", True) is False:
             uses_pagination = False
 
         serialized_data = _serialize_oci_data(data)
@@ -1371,7 +1382,7 @@ def invoke_oci_api(
             "pagination_used": uses_pagination,
             "has_more_results": has_more_results,
             "truncated": has_more_results,
-            **pagination_metadata,
+            **response_metadata,
         }
         if max_results is not None:
             result_meta["max_results"] = max_results

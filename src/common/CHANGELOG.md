@@ -4,6 +4,14 @@ All notable changes to `oracle-mcp-common` are documented in this file.
 
 ## Unreleased
 
+## 0.3.1
+
+### Added
+
+- Added `build_additional_user_agent` to format a server's OCI SDK user agent
+  with optional MCP tool and integration labels. Launchers can choose a stable
+  integration ID without registering it with Common.
+
 ## 0.3.0
 
 ### Breaking Changes

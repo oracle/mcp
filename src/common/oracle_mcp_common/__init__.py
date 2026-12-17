@@ -20,6 +20,7 @@ from .auth import (
     resolve_config_file,
     resolve_profile_name,
 )
+from .user_agent import build_additional_user_agent
 
 __all__ = [
     "AuthContext",
@@ -28,6 +29,7 @@ __all__ = [
     "IDCSHttpAuth",
     "IDCSHttpAuthContext",
     "IDCSHttpAuthOptions",
+    "build_additional_user_agent",
     "build_auth_context",
     "build_idcs_http_auth",
     "profile_declares_security_token",

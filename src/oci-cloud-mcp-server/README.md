@@ -90,6 +90,14 @@ Response (shape):
 }
 ```
 
+### Retired and deprecated operations
+
+`find_oci_api` and `list_client_operations` hide the seven retired Operations Insights SQL Warehouse methods and five retired AI Language detection methods. An exact SDK method name ranks first when visible, even if deprecated. Keyword searches rank by relevance regardless of deprecation. To inspect retired methods, set `include_retired=true` on `list_client_operations` or call `describe_oci_operation` by name.
+
+When a query names a hidden retired method, the top-level `lifecycle` describes the requested method. The result list contains only its verified replacement, or is empty if none is known. For example, `detect_language_entities` returns `batch_detect_language_entities`, while `summarize_sql_statistics` returns no matches. For searches across clients, a visible method with the same name takes precedence.
+
+Cloud reads explicit deprecation and retirement notices in SDK method documentation. Recognized notices add `lifecycle.status` (`deprecated` or `retired`), a retirement date when available, and `lifecycle.replacement_operation` when the SDK recommends an available batch method. A future retirement date leaves the method visible as deprecated. For example, describe `batch_detect_language_entities` to build its batch request with `batch_detect_language_entities_details.documents`. Cloud does not translate legacy requests automatically. Missing lifecycle metadata does not guarantee service availability.
+
 ### find_oci_api
 
 - query: Short SDK-oriented resource/action query such as `list regions`, `launch instance`, `instance list`, or `vcn create`
@@ -123,12 +131,20 @@ This is the fastest way to learn:
 
 ### invoke_oci_api
 
+Lifecycle guidance is advisory. Explicit calls to deprecated or retired methods follow the same validation and SDK execution path as other calls. Cloud never redirects a request to a replacement. The service may reject a retired operation.
+
+When Cloud recognizes a notice, `result_meta.lifecycle` includes a warning, status and any known retirement date or verified replacement. The warning accompanies the original result or error, including when local field selection fails. Missing or unrecognized SDK notices leave the method discoverable and callable without a lifecycle warning.
+
 - client_fqn: Fully-qualified client class name, e.g. `oci.core.ComputeClient`
 - operation: Client method/operation, e.g. `list_instances`, `get_instance`, `launch_instance`, etc.
 - params: JSON object of keyword arguments as expected by the SDK method (snake_case). These are the same kwargs you would pass in the OCI Python SDK. The server automatically paginates supported collection responses when the SDK operation declares continuation arguments; `list_` and `summarize_` names alone do not enable pagination.
 - fields: Optional top-level response fields to project from an object response or each list item after serialization, e.g. `["id", "display_name", "lifecycle_state"]`
 - max_results: Optional total result cap for paginated operations, or top-level list trim for non-paginated responses.
 - result_mode: `auto` (default), `full`, or `summary`. `auto` keeps list, summarize, and paginated results compact while leaving other operations full by default.
+
+If OCI returns a response and local formatting or field selection fails, `invoke_oci_api` returns an error with `result_meta.response_shaping_failed=true`. It preserves the request ID and available status metadata from the response being processed, including when a later page has an unexpected shape. If the next SDK call fails, the error does not reuse the previous page’s metadata. Check the operation's status before retrying a command that may already have taken effect.
+
+When available, `result_meta` includes the HTTP status (`http_status`) and selected response headers (`opc_work_request_id`, `location`, `retry_after`) from the last response, even when `data` is null. For example, IoT `invoke_raw_command` can return a command status link in `location`. The server does not follow links or poll for completion. Validate the destination before sending credentials.
 
 Collection handling preserves existing list, `items`, Logging Search `results`, DNS, and Object Storage output shapes. Unset SDK record arrays are treated as empty pages, not scalar responses; continuation and page metadata are still processed, including Object Storage pages containing only prefixes. Other SDK envelopes with a single declared record array (including Identity Domains `resources`) retain their native object shape with aggregated records. Original per-page non-record fields are retained in `result_meta.page_metadata`, including search summaries and SCIM paging metadata. Aggregated SCIM envelopes retain the first `start_index` and service `total_results`, with `items_per_page` reflecting the number of returned resources.
 
@@ -187,6 +203,7 @@ Notes:
 - client_fqn: Fully-qualified client class name, e.g. `oci.identity.IdentityClient`
 - query: Optional filter to avoid returning the full operation list
 - limit: Optional maximum number of operations to return
+- include_retired: Set to `true` to inspect retired methods (default `false`)
 - include_params: Set to `false` for a smaller response
 Returns a list of operations with a short summary extracted from docstrings when available.
 

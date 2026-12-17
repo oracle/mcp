@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- `invoke_oci_api` forwards explicit calls to deprecated and retired SDK methods and includes advisory warnings in `result_meta.lifecycle` on results and errors when the SDK notice is recognized.
+- `invoke_oci_api` now returns available HTTP status, work request ID, Location and Retry-After values in `result_meta`, including status links for IoT raw commands.
+
+### Changed
+
+- Hide retired Operations Insights and AI Language methods from discovery by default, regardless of the host's time locale. Use `list_client_operations(include_retired=true)` or `describe_oci_operation` to inspect retirement dates and available batch replacements.
+
 ### Fixed
+
+- Preserve the latest request ID and status metadata when shaping a response fails, including during pagination.
+- Keep exact matches first and rank keyword matches by relevance regardless of deprecation. Typo suggestions exclude retired methods.
+- Recognize hidden retired method names separated by spaces, underscores, hyphens, dots or slashes. Both discovery tools return retirement details and only verified replacements.
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 

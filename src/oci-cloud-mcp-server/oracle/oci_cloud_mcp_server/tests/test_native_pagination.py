@@ -24,7 +24,10 @@ def mock_execution(monkeypatch, sdk_class, operation, responses):
     def execute(**kwargs):
         execute.__signature__.bind_partial(**kwargs)
         captured.append(kwargs)
-        return responses[len(captured) - 1]
+        result = responses[len(captured) - 1]
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     signature = inspect.signature(sdk_method)
     parameters = [
@@ -346,14 +349,53 @@ async def test_scim_count_zero_preserves_total_without_fetching(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_later_page_shape_change_is_an_error_not_partial_success(monkeypatch):
+@pytest.mark.parametrize("repeated", [False, True])
+async def test_later_page_shaping_error_preserves_only_latest_receipt(monkeypatch, repeated):
     sdk_class = oci.identity_domains.IdentityDomainsClient
-    captured = mock_execution(monkeypatch, sdk_class, "list_users", [
-        response([], "next"), response({"unexpected": "object"}),
-    ])
+    first = response([{"id": "first"}], "next")
+    first.headers["Location"] = "/first"
+    headers = {"opc-request-id": "second", "Retry-After": "17", "Set-Cookie": "private"}
+    if repeated:
+        headers["opc-next-page"] = "next"
+    second = oci.response.Response(206, headers, [] if repeated else {"unexpected": "object"}, None)
+    captured = mock_execution(monkeypatch, sdk_class, "list_users", [first, second])
     result = await invoke(sdk_class, "list_users")
-    assert "changed from a collection" in result["error"]
+    assert ("repeated continuation" if repeated else "changed from a collection") in result["error"]
     assert captured == [{}, {"page": "next"}]
+    assert "data" not in result
+    assert result["opc_request_id"] == "second"
+    assert result["result_meta"] == {"http_status": 206, "retry_after": "17", "response_shaping_failed": True}
+
+
+@pytest.mark.asyncio
+async def test_later_sdk_failure_does_not_reuse_previous_receipt(monkeypatch):
+    sdk_class = oci.identity_domains.IdentityDomainsClient
+    captured = mock_execution(
+        monkeypatch,
+        sdk_class,
+        "list_users",
+        [
+            response([], "next"),
+            RuntimeError("second request failed"),
+        ],
+    )
+    result = await invoke(sdk_class, "list_users")
+    assert captured == [{}, {"page": "next"}]
+    assert result["error"] == "second request failed"
+    assert "result_meta" not in result
+    assert "opc_request_id" not in result
+
+
+@pytest.mark.asyncio
+async def test_last_page_without_headers_clears_previous_receipt(monkeypatch):
+    sdk_class = oci.identity_domains.IdentityDomainsClient
+    first = response([], "next")
+    first.headers["Location"] = "/first"
+    mock_execution(monkeypatch, sdk_class, "list_users", [first, oci.response.Response(200, {}, [], None)])
+    result = await invoke(sdk_class, "list_users")
+    assert result["opc_request_id"] is None
+    assert "location" not in result["result_meta"]
+    assert result["result_meta"]["http_status"] == 200
 
 
 @pytest.mark.asyncio

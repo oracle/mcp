@@ -138,6 +138,14 @@ Every successful result includes boolean `result_meta.has_more_results` and `res
 
 Scalar and ambiguous multi-array aggregates are returned as native payloads rather than flattened or iterated. If such a response has an SDK next-page token, it is returned as a single page with `pagination_used=false`, `has_more_results=true`, and `result_meta.next_page`; callers can invoke the same operation with `params.page` to continue. No service-specific merge of aggregate metrics is inferred.
 
+SDK byte streams such as FSU job output return a UTF-8 preview of up to 16 KiB in
+`data.text` with the server-provided `data.content_type` when available. Use
+`result_mode="full"` to read the preview directly. An empty stream returns an
+empty string. If more bytes are available beyond the cap, both
+`result_meta.truncated` and `result_meta.has_more_results` are true.
+Stream previews have no continuation token. A preview that cannot be decoded
+as UTF-8 text returns an error.
+
 This is a thin wrapper over the corresponding OCI Python SDK method call.
 Equivalent Python:
 `oci.core.ComputeClient.list_instances(compartment_id="ocid1.compartment...")`
@@ -181,6 +189,51 @@ Notes:
 - The server now normalizes common type mistakes when SDK metadata is clear, such as `"3"` to `3`, `"true"` to `true`, and simple request-model field coercions based on OCI `swagger_types`.
 - On likely parameter-shape invocation errors, the server includes repair hints such as similar operation names, method signatures, expected params, accepted kwargs, and aliases when it can infer them.
 - Exposed tools only accept OCI SDK client classes under the `oci.` namespace whose class name ends in `Client`.
+
+#### Investigate a failed Fleet Software Update precheck
+
+Use `invoke_oci_api` for all three calls. Replace the example action and job IDs
+with IDs from your Fleet Software Update resources. Each call is read-only.
+
+1. Inspect the action and verify that its type is `PRECHECK`. Check its lifecycle
+   state before looking up failed jobs.
+
+   ```json
+   {
+     "client_fqn": "oci.fleet_software_update.FleetSoftwareUpdateClient",
+     "operation": "get_fsu_action",
+     "params": {"fsu_action_id": "<precheck-action-ocid>"},
+     "fields": ["id", "type", "lifecycle_state"]
+   }
+   ```
+
+2. List jobs with the `FAILED` lifecycle state for that action. Choose an `id`
+   from `data`. If there are no matching jobs, review the action state and job
+   states before proceeding. If `result_meta.next_page` is present, repeat the
+   call with that token in `params.page` to see more jobs.
+
+   ```json
+   {
+     "client_fqn": "oci.fleet_software_update.FleetSoftwareUpdateClient",
+     "operation": "list_fsu_jobs",
+     "params": {"fsu_action_id": "<precheck-action-ocid>", "lifecycle_state": "FAILED", "limit": 10},
+     "fields": ["id", "display_name", "lifecycle_state"],
+     "max_results": 10,
+     "result_mode": "full"
+   }
+   ```
+
+3. Read the selected job's output in `data.text`. Check
+   `result_meta.truncated` to see whether the preview contains all output.
+
+   ```json
+   {
+     "client_fqn": "oci.fleet_software_update.FleetSoftwareUpdateClient",
+     "operation": "get_fsu_job_output_content",
+     "params": {"fsu_job_id": "<failed-job-ocid>"},
+     "result_mode": "full"
+   }
+   ```
 
 ### list_client_operations
 

@@ -254,6 +254,109 @@ class ObjectSummary(BaseModel):
     model_config = ConfigDict(extra="allow", arbitrary_types_allowed=True)
 
 
+class ObjectMetadata(BaseModel):
+    """Object identity and service-reported headers returned by head_object."""
+
+    namespace: str = Field(..., description="The Object Storage namespace containing the object.")
+    bucket_name: str = Field(..., description="The name of the bucket containing the object.")
+    name: str = Field(..., description="The name of the object.")
+    size: Optional[int] = Field(None, ge=0, description="Object size in bytes from Content-Length.")
+    content_type: Optional[str] = Field(None, description="The Content-Type header, when available.")
+    content_encoding: Optional[str] = Field(None, description="The Content-Encoding header, when available.")
+    content_language: Optional[str] = Field(None, description="The Content-Language header, when available.")
+    content_disposition: Optional[str] = Field(
+        None, description="The Content-Disposition header, when available."
+    )
+    cache_control: Optional[str] = Field(None, description="The Cache-Control header, when available.")
+    etag: Optional[str] = Field(None, description="The service-provided opaque entity tag.")
+    version_id: Optional[str] = Field(None, description="The object version ID returned by Object Storage.")
+    time_modified: Optional[datetime] = Field(None, description="The object's Last-Modified timestamp.")
+    md5: Optional[str] = Field(None, description="Service-provided base64 Content-MD5; not verified.")
+    crc32c: Optional[str] = Field(
+        None, description="Service-provided base64 opc-content-crc32c; not verified."
+    )
+    sha256: Optional[str] = Field(
+        None, description="Service-provided base64 opc-content-sha256; not verified."
+    )
+    sha384: Optional[str] = Field(
+        None, description="Service-provided base64 opc-content-sha384; not verified."
+    )
+    multipart_md5: Optional[str] = Field(
+        None, description="Service-provided base64 multipart MD5 hash; not a full-object MD5."
+    )
+    multipart_sha256: Optional[str] = Field(
+        None, description="Service-provided base64 multipart SHA256 hash; not a full-object SHA256."
+    )
+    multipart_sha384: Optional[str] = Field(
+        None, description="Service-provided base64 multipart SHA384 hash; not a full-object SHA384."
+    )
+    storage_tier: Optional[str] = Field(None, description="The storage tier returned by Object Storage.")
+    archival_state: Optional[str] = Field(None, description="The Archive-tier state, when available.")
+    time_of_archival: Optional[datetime] = Field(
+        None, description="When a restored object returns to the archived state."
+    )
+    request_id: Optional[str] = Field(None, description="The Oracle-assigned opc-request-id for tracing.")
+    client_request_id: Optional[str] = Field(
+        None, description="The opc-client-request-id echoed by the service, when available."
+    )
+    bucket_key_enabled: Optional[bool] = Field(
+        None, description="Whether a bucket key was used to encrypt the object during upload or reencrypt."
+    )
+    metadata: Dict[str, str] = Field(
+        default_factory=dict, description="User-defined object metadata, with the opc-meta- prefix removed."
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def map_object_metadata(
+    namespace: str, bucket_name: str, name: str, headers: Mapping[str, str]
+) -> ObjectMetadata:
+    """Convert HEAD response headers without accessing an object body."""
+    headers = {key.lower(): value for key, value in headers.items()}
+    content_length = headers.get("content-length")
+    last_modified = headers.get("last-modified")
+    time_of_archival = headers.get("time-of-archival")
+    bucket_key_header = headers.get("opc-bucket-key-enabled")
+    bucket_key_enabled = None
+    if bucket_key_header is not None:
+        if bucket_key_header.lower() not in {"true", "false"}:
+            raise ValueError("Invalid opc-bucket-key-enabled header: expected true or false")
+        bucket_key_enabled = bucket_key_header.lower() == "true"
+    return ObjectMetadata(
+        namespace=namespace,
+        bucket_name=bucket_name,
+        name=name,
+        size=int(content_length) if content_length is not None else None,
+        content_type=headers.get("content-type"),
+        content_encoding=headers.get("content-encoding"),
+        content_language=headers.get("content-language"),
+        content_disposition=headers.get("content-disposition"),
+        cache_control=headers.get("cache-control"),
+        etag=headers.get("etag"),
+        version_id=headers.get("version-id"),
+        time_modified=parsedate_to_datetime(last_modified) if last_modified is not None else None,
+        md5=headers.get("content-md5"),
+        crc32c=headers.get("opc-content-crc32c"),
+        sha256=headers.get("opc-content-sha256"),
+        sha384=headers.get("opc-content-sha384"),
+        multipart_md5=headers.get("opc-multipart-md5"),
+        multipart_sha256=headers.get("opc-multipart-sha256"),
+        multipart_sha384=headers.get("opc-multipart-sha384"),
+        storage_tier=headers.get("storage-tier"),
+        archival_state=headers.get("archival-state"),
+        time_of_archival=parsedate_to_datetime(time_of_archival) if time_of_archival is not None else None,
+        request_id=headers.get("opc-request-id"),
+        client_request_id=headers.get("opc-client-request-id"),
+        bucket_key_enabled=bucket_key_enabled,
+        metadata={
+            key.removeprefix("opc-meta-"): value
+            for key, value in headers.items()
+            if key.startswith("opc-meta-")
+        },
+    )
+
+
 class ObjectContent(BaseModel):
     """Bounded object content and metadata returned by get_object."""
 

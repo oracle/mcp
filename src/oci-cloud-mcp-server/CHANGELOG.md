@@ -19,6 +19,8 @@
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
+- Write the server log to `~/.oci-cloud-mcp-server/audit.log` (directory `0700`, file `0600`) instead of the shared `/tmp/audit.log`. Set `OCI_CLOUD_MCP_AUDIT_LOG_DIR` to use another directory. The server now starts without a file log, with a notice on stderr, when the file cannot be opened; before, it ended during import on Windows and for a second user of the same machine.
+
 ## 2.4.0
 
 ### Changed

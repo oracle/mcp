@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `head_object` inspects current or versioned object metadata without downloading
+  content or writing local files. Returns OCI HEAD content headers, full-object and
+  multipart checksums, archive restore expiry, bucket-key status, request IDs, and
+  custom metadata. `version_id` can be omitted, `null`, or empty to select the
+  current object. ([#564](https://github.com/oracle/mcp/issues/564))
+
 ## 3.0.0
 
 ### Breaking Changes

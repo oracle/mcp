@@ -320,6 +320,20 @@ OCI SDK clients are not reused across HTTP callers.
 
 Ensure your configured principal has the necessary permissions (least privilege recommended).
 
+### Log file
+
+The server logs to `audit.log` in `~/.oci-cloud-mcp-server`, kept to 5 MB plus
+one rotated file. The directory is created with mode `0700`. Set
+`OCI_CLOUD_MCP_AUDIT_LOG_DIR` to use another directory.
+
+On Linux and macOS the directory must be owned by the user running the server
+and writable by no one else. `audit.log` and `audit.log.1` must be regular
+files owned by that user, not links; they are set to mode `0600` each time they
+are opened, including files left by an earlier run.
+
+When the log cannot be used, the server writes the reason to stderr once and
+runs without it: later log records are discarded, not printed to stderr.
+
 ## Security and privacy
 
 All actions are performed with the permissions of the selected OCI principal or authenticated HTTP user. Follow best practices:

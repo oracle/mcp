@@ -40,10 +40,64 @@ FastMCP 4.2.2 dynamically registers MCP OAuth clients as public clients. Clients
 | get_bucket_details | Get details for a specific object storage bucket |
 | list_objects | List objects in a given object storage bucket |
 | list_object_versions | List object versions in a given object storage bucket |
+| head_object | Inspect object metadata without downloading its content |
 | get_object | Return bounded object content and metadata directly to the client |
 | upload_object | Upload an object to an object storage bucket |
 
 ⚠️ **NOTE**: `stdio` uses the configured OCI CLI profile. HTTP uses the authenticated OCI IAM user and does not use the local OCI CLI profile for request authentication.
+
+### `head_object` metadata inspection
+
+`head_object` calls the OCI SDK's `head_object()` operation and returns typed
+`ObjectMetadata`. It uses the configured region and authentication and resolves
+the namespace from `compartment_id`, like the other Object Storage tools.
+It downloads no object content and writes no local file.
+
+Pass `bucket_name`, `compartment_id`, and the exact `object_name`, including any
+prefix. Optional `version_id` selects a specific version; omit it, use `null`, or
+use an empty string for the current object. Nonempty version IDs are forwarded to
+OCI unchanged.
+
+Example tool arguments:
+
+```json
+{
+  "bucket_name": "example-bucket",
+  "compartment_id": "<compartment-or-tenancy-OCID>",
+  "object_name": "reports/example.csv"
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `namespace`, `bucket_name`, `name` | Object identity; always present. |
+| `size` | Service-reported `Content-Length`, as an integer number of bytes. |
+| `content_type`, `content_encoding`, `content_language`, `content_disposition`, `cache_control` | Original HTTP content and cache headers. |
+| `etag`, `version_id` | Opaque ETag and returned object version ID. |
+| `time_modified` | `Last-Modified` timestamp as an ISO 8601 datetime. |
+| `md5`, `crc32c`, `sha256`, `sha384` | Base64 full-object checksums from `Content-MD5` and `opc-content-*`, when available. |
+| `multipart_md5`, `multipart_sha256`, `multipart_sha384` | Base64 `opc-multipart-*` hashes, computed from the individual part hashes. |
+| `storage_tier`, `archival_state` | Storage tier and Archive-tier state, when available. |
+| `time_of_archival` | Time a restored object returns to the archived state, as an ISO 8601 datetime. |
+| `bucket_key_enabled` | Whether a bucket key was used to encrypt the object during upload or reencrypt. |
+| `request_id`, `client_request_id` | `opc-request-id` and echoed `opc-client-request-id` for tracing. |
+| `metadata` | `opc-meta-*` headers, with lowercase keys and the prefix removed. |
+
+Missing optional headers return `null`, including an unavailable `size`.
+Missing custom metadata returns `{}`. `bucket_key_enabled` is a JSON boolean;
+an absent header returns `null`. Invalid size, timestamp, or boolean headers produce
+a tool error. Checksums are reported without verification because no object body
+is read. Multipart hashes are kept separate from full-object checksums; ETag is not
+treated as an MD5 checksum. Metadata lookup is independent of the `get_object` body limit.
+
+The response covers the headers documented for OCI's
+[`HeadObject` response](https://docs.oracle.com/en-us/iaas/tools/java/latest/com/oracle/bmc/objectstorage/responses/HeadObjectResponse.html).
+Conditional requests and customer-provided encryption keys (SSE-C) are not supported
+by this tool yet.
+
+Service failures remain tool errors with the SDK's status and any code/message
+provided. OCI's combined `NotAuthorizedOrNotFound` response remains ambiguous;
+it does not establish that the object is missing.
 
 ### `get_object` response and limits
 

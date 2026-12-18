@@ -11,7 +11,7 @@ from contextlib import closing
 from hashlib import md5
 from logging import Logger
 from pathlib import Path
-from typing import Annotated, List
+from typing import Annotated, List, Optional
 
 import oci
 from crc32c import crc32c
@@ -25,10 +25,12 @@ from oracle.oci_object_storage_mcp_server.models import (
     BucketSummary,
     ListObjects,
     ObjectContent,
+    ObjectMetadata,
     ObjectVersionCollection,
     map_bucket,
     map_bucket_summary,
     map_object_content,
+    map_object_metadata,
     map_object_summary,
     map_object_version_summary,
 )
@@ -262,6 +264,33 @@ def list_object_versions(
     versioned_objects = [map_object_version_summary(obj) for obj in list_object_versions.items]
     prefixes = list_object_versions.prefixes if list_object_versions.prefixes else []
     return ObjectVersionCollection(items=versioned_objects, prefixes=prefixes)
+
+
+@mcp.tool(
+    description="Inspect object metadata without downloading its content or writing a local file.",
+    annotations={
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": True,
+    },
+)
+def head_object(
+    bucket_name: str = Field(..., description="The name of the bucket"),
+    compartment_id: str = Field(
+        ...,
+        description="The compartment OCID. Use the root compartment or tenancy OCID for the tenancy root.",
+    ),
+    object_name: str = Field(..., description="The name of the object"),
+    version_id: Optional[str] = Field(
+        None, description="Optional version ID; omit, use null, or use an empty string for the current object"
+    ),
+) -> ObjectMetadata:
+    object_storage_client = get_object_storage_client()
+    namespace_name = get_object_storage_namespace(compartment_id)
+    kwargs = {"version_id": version_id} if version_id else {}
+    response = object_storage_client.head_object(namespace_name, bucket_name, object_name, **kwargs)
+    return map_object_metadata(namespace_name, bucket_name, object_name, response.headers)
 
 
 @mcp.tool(

@@ -305,6 +305,20 @@ def _search_rows(
     return rows if limit is None else list(islice(rows, limit))
 
 
+def _hashable(value: Any) -> Any:
+    """Return `value` if it can be a set member, otherwise a stable text form of it."""
+    try:
+        hash(value)
+    except TypeError:
+        return repr(value)
+    return value
+
+
+def _item_key(item: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    """Dedup key for a simplified item; a malformed (unhashable) price must not raise."""
+    return tuple((k, _hashable(v)) for k, v in sorted(item.items(), key=lambda kv: kv[0]))
+
+
 def _iter_search_rows(
     items: list[dict[str, Any]],
     query: str,
@@ -352,7 +366,7 @@ def _iter_search_rows(
         )
         if hit:
             sm = simplify(it, prefer_currency)
-            key: tuple[Any, ...] = tuple(sorted(sm.items(), key=lambda kv: kv[0]))
+            key: tuple[Any, ...] = _item_key(sm)
             if keep_currency_label:
                 key += (_pick_price(it, prefer_currency)[2],)
             if key not in seen:
@@ -628,6 +642,10 @@ async def pricing_search_name_impl(
 
             # Enrich each hit via SKU endpoint to pick the most precise price in requested currency
             enriched: list[dict[str, Any]] = []
+            enriched_keys: set[tuple[tuple[str, Any], ...]] = set()
+            # SKU detail already fetched in this search, by part number: two listing rows
+            # for the same SKU (e.g. with and without a currency label) share one lookup.
+            details: dict[str, list[dict[str, Any]]] = {}
             lookup_failed = False
             budget_exhausted = False
             lookups = 0
@@ -635,18 +653,25 @@ async def pricing_search_name_impl(
                 pn = sm.get("partNumber")
                 got = sm
                 if pn and not lookup_failed:
-                    if require_priced and lookups >= budget:
-                        budget_exhausted = True
-                        break
-                    lookups += 1
-                    try:
-                        detail = await fetch(client, API, {"partNumber": pn, "currencyCode": cur})
-                    except httpx.HTTPError:
-                        # Keep what was collected so far; the remaining hits keep their
-                        # listing price instead of failing the whole search.
-                        lookup_failed = True
+                    if pn in details:
+                        det_items = details[pn]
                     else:
-                        det_items = detail.get("items") or []
+                        if require_priced and lookups >= budget:
+                            budget_exhausted = True
+                            break
+                        lookups += 1
+                        try:
+                            detail = await fetch(
+                                client, API, {"partNumber": pn, "currencyCode": cur}
+                            )
+                        except httpx.HTTPError:
+                            # Keep what was collected so far; the remaining hits keep their
+                            # listing price instead of failing the whole search.
+                            lookup_failed = True
+                            det_items = []
+                        else:
+                            det_items = details[pn] = detail.get("items") or []
+                    if not lookup_failed:
                         if det_items:
                             # Replace the checked and the displayed price together
                             raw = det_items[0]
@@ -660,6 +685,12 @@ async def pricing_search_name_impl(
                             got = await _enrich_with_alt_currency_if_zero(client, got, pn, cur)
 
                 if not require_priced or _has_positive_price(raw, cur):
+                    key = _item_key(got)
+                    if key in enriched_keys:
+                        # Two listing rows that became the same item after enrichment
+                        # count once toward `limit`.
+                        continue
+                    enriched_keys.add(key)
                     enriched.append(got)
                     if len(enriched) >= lim:
                         break

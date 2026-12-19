@@ -157,8 +157,9 @@ def _priced_listing(prices):
     ]
 
 
-def _serve_listing(monkeypatch, items, fail_part_number=None, empty_details=False):
-    """Answer listing and SKU requests from `items`; return the SKU lookups made."""
+def _serve_listing(monkeypatch, items, fail_part_number=None, empty_details=False, details=None):
+    """Answer listing and SKU requests from `items` (or `details` by part number);
+    return the SKU lookups made."""
     monkeypatch.setattr(server, "DEFAULT_CCY", "USD")
     monkeypatch.setattr(server, "ALT_CCY", None)
     monkeypatch.setattr(server, "_RETRIES", 0)
@@ -171,6 +172,8 @@ def _serve_listing(monkeypatch, items, fail_part_number=None, empty_details=Fals
             if params["partNumber"] == fail_part_number:
                 raise httpx.ConnectError("connection refused", request=httpx.Request("GET", url))
             found = [item for item in items if item["partNumber"] == params["partNumber"]]
+            if details is not None:
+                found = details.get(params["partNumber"], [])
             if empty_details:
                 found = []
         return httpx.Response(200, json={"items": found}, request=httpx.Request("GET", url))
@@ -342,6 +345,43 @@ def test_search_require_priced_checks_the_matched_row_of_a_duplicate_sku(
     result = _search()
 
     assert [(item["currencyCode"], item["value"]) for item in result["items"]] == expected
+
+
+def test_search_counts_identical_enriched_results_once(monkeypatch):
+    # Two listing rows for SKU A (one price unlabeled, one labeled USD) become the same item
+    # once the SKU detail is applied; with limit=2 the result must be [A, B], not [A, A].
+    unlabeled_a = _priced_listing([(None, 10)])[0]
+    labeled_a, b = _priced_listing([("USD", 10), ("USD", 20)])
+    labeled_a["partNumber"] = unlabeled_a["partNumber"] = "A"
+    b["partNumber"] = "B"
+    # SKU detail answers with the labeled row for A
+    detail_lookups = _serve_listing(
+        monkeypatch, [unlabeled_a, labeled_a, b], details={"A": [labeled_a], "B": [b]}
+    )
+
+    result = _search(limit=2)
+
+    assert [item["partNumber"] for item in result["items"]] == ["A", "B"]
+    assert "incomplete" not in result
+    # The detail of A is fetched once and shared by both listing rows.
+    assert detail_lookups == ["A", "B"]
+
+
+@pytest.mark.parametrize("require_priced", [True, False])
+def test_search_skips_a_malformed_price_instead_of_failing(monkeypatch, require_priced):
+    # A non-scalar price value must not abort the search in either mode.
+    items = _priced_listing([("USD", {"amount": 5}), ("USD", 10)])
+    _serve_listing(monkeypatch, items)
+
+    result = asyncio.run(
+        server.pricing_search_name(
+            "Compute", currency="USD", limit=1, require_priced=require_priced
+        )
+    )
+
+    assert result["kind"] == "search"
+    expected = ["P01"] if require_priced else ["P00"]
+    assert [item["partNumber"] for item in result["items"]] == expected
 
 
 def test_search_keeps_collected_prices_when_a_sku_lookup_fails(monkeypatch):

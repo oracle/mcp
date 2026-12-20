@@ -19,7 +19,7 @@
 
 - Start the OCI Cloud container from its installed virtual-environment entry point without resolving workspace dependencies at runtime.
 
-- Write the server log to `~/.oci-cloud-mcp-server/audit.log` instead of the shared `/tmp/audit.log`. Set `OCI_CLOUD_MCP_AUDIT_LOG_DIR` to use another directory. On Linux and macOS the directory must belong to the server user and be writable by no one else, and the log and its backup are restricted to mode `0600` when opened, including existing files. The server now starts without a file log when the log cannot be used, with one notice on stderr and later records discarded; before, it ended during import on Windows and for a second user of the same machine.
+- Write the server log to `~/.oci-cloud-mcp-server/audit.log` instead of the shared `/tmp/audit.log`. Set `OCI_CLOUD_MCP_AUDIT_LOG_DIR` to use another directory. On Linux and macOS the log is used only when the directory and every directory above it are controlled by root or the server user, and the log and its backup are restricted to mode `0600` when opened, including existing files; on macOS, ACLs that grant access are refused. The server now keeps running when the log cannot be used, at startup or during a write or rotation, with one notice on stderr that does not include log records; before, it ended during import on Windows and for a second user of the same machine.
 
 ## 2.4.0
 

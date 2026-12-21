@@ -4,9 +4,8 @@
 provides reusable components that belong in more than one server while keeping
 server-specific tools, client lifecycles, and service behavior in each server.
 
-The library currently provides OCI SDK authentication through
-`oracle_mcp_common.auth`. Future shared modules should follow the same
-server-agnostic approach and expose a focused, documented public API.
+Common provides [OCI SDK user-agent formatting](#oci-sdk-user-agent) and
+[authentication](#authentication-module). Servers can use either independently.
 
 ## Package requirements
 
@@ -14,19 +13,72 @@ server-agnostic approach and expose a focused, documented public API.
 - OCI Python SDK 2.185.0 or later
 - FastMCP 4.0.0 or later in the 4.x series for the optional HTTP IDCS authentication API
 
-An adopting server normally declares a bounded dependency on this package:
+Servers using the user-agent helper need Common 0.3.1 or later in the 0.3 line.
 
 ```toml
 dependencies = [
-  "oracle-mcp-common>=0.3.0,<0.4.0",
+  "oracle-mcp-common>=0.3.1,<0.4.0",
 ]
 ```
 
-Common 0.3.0 requires FastMCP 4.x. Each consumer resolves its published Common
-release within its own manifest bounds and lock. Adopting 0.3.0 requires an
-explicit Common/FastMCP dependency update and validation; see the
+Common 0.3.x requires FastMCP 4.x. Each consumer resolves a published Common
+release within its own manifest bounds and lock. Publish Common 0.3.1 before
+raising a consumer's minimum version to use the helper. For details on the
+FastMCP 4 migration, see the
 [delivery record](../../docs/plans/fastmcp-v4-common/implementation.md).
-Publish Common 0.3.0 before releasing consumers that require it.
+
+## OCI SDK user agent
+
+Use `build_additional_user_agent` to build the value for the OCI
+SDK's `additional_user_agent` config key. Pass the server package's
+`__project__` and `__version__`. The helper removes a leading `oracle.` and a
+trailing `-server`. With no optional arguments it returns just `name/version`.
+
+For example, a server can label requests from its `invoke_oci_api` tool.
+
+```python
+import os
+
+from oracle_mcp_common import build_additional_user_agent
+
+from . import __project__, __version__
+
+additional_user_agent = build_additional_user_agent(
+    __project__,
+    __version__,
+    tool_name="invoke_oci_api",
+    integration=os.getenv("OCI_MCP_INTEGRATION"),
+)
+```
+
+For `oracle.oci-cloud-mcp-server` version `2.4.0` launched with
+`OCI_MCP_INTEGRATION=codex-plugin`, this returns
+`oci-cloud-mcp/2.4.0 mcp-tool/invoke_oci_api mcp-integration/codex-plugin`.
+
+Supply the registered tool name using 1–128 ASCII letters, digits, underscores,
+periods or hyphens. The helper omits each missing or malformed label independently.
+
+Set the value when constructing the SDK client. If several tools share a
+server, keep each tool's value scoped to its calls and avoid changing a shared
+client. Retries and pagination can produce multiple requests per tool call.
+
+### Naming integrations
+
+The launcher chooses a stable lowercase kebab-case name for its product, such
+as `codex-plugin`, `console-ai` or `example-client`. Reuse the same name across
+installations and releases. New integrations need no registration or Common
+release. The server reads the launcher setting and passes it explicitly.
+
+Common checks only the format. An integration ID must match
+`[a-z0-9][a-z0-9-]{0,63}` in full. It starts with a lowercase ASCII letter or
+digit and can contain up to 64 characters total, including hyphens. Use a
+single hyphen between words. Common drops malformed values without trimming
+or changing case.
+
+These labels travel in outgoing OCI requests. Keep credentials, customer
+identifiers, hostnames, tool arguments and generated per-request or per-instance
+values out of both labels. Integration IDs are self-reported. Treat missing
+integration labels as unattributed.
 
 ## Authentication module
 
@@ -352,10 +404,10 @@ not a filesystem sandbox: API and Cloud retain their existing audit logging to
 `/tmp/audit.log`. Their runtime logging behavior is unchanged.
 The helper's own tests run in CI through `moon run root:test`.
 
-Both wheels must satisfy the selected consumer's declared dependency bounds. A
-consumer that still requires Common `>=0.2.0,<0.3.0` rejects this checkout's
-Common 0.3.0; a migrated consumer can accept it. To test changes on a compatible
-Common release line, point to a separate checkout:
+Both wheels must satisfy the selected consumer's declared dependency bounds.
+For example, a consumer that requires Common `>=0.2.0,<0.3.0` rejects Common
+0.3.1. To test changes on a compatible Common release line, point to a separate
+checkout.
 
 ```bash
 python3 scripts/check-common-consumer.py oci-cloud-mcp-server \

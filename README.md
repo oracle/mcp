@@ -25,6 +25,10 @@ The Model Context Protocol (MCP) enables standardized, language-agnostic machine
 Each MCP server has its own specific requirements (e.g., language runtime version, libraries).  
 Always see the respective `src/<server>/README.md` for detailed setup instructions.
 
+> [!IMPORTANT]
+> MCP servers can use credentials available to them to access cloud resources, databases, files, and other services.
+> Review [MCP Server Deployment Best Practices](./DEPLOYMENT_BEST_PRACTICES.md) before configuring credentials, enabling tools, or exposing a server over a network.
+
 ## Quick Start
 
 Follow these instructions to get started as quickly as possible. Once finished, look [here](#local-development) to set up your local development environment if you wish to [contribute](#contributing) changes.
@@ -129,22 +133,34 @@ https://podman.io/docs/installation
 
 ### Building the Container Image
 
-You can build the container image using the following command. The command shows building the container image for the oci-api-mcp-server.
+Build the OCI Cloud MCP Server image for the HTTP example below.
 
 ```sh
-moon run oci-api-mcp-server:containerize
+moon run oci-cloud-mcp-server:containerize
 ```
-The above command builds the container image tagged as `oracle.oci-api-mcp-server:latest`.
+
+This creates the local image `oracle.oci-cloud-mcp-server:latest`. For the stdio-only OCI API MCP Server, run `moon run oci-api-mcp-server:containerize` instead.
 
 ### MCP Client Configuration
 
 For examples of configuring MCP clients to run the server using podman, see the client-specific sections below. Configurations typically involve using `podman run` as the command, with appropriate flags and volume mounts for credentials if needed (e.g., mounting `~/.oci` for OCI servers running over `stdio` transport).
 
-Alternatively, if you want to use HTTP transport using the podman container, then start an OCI HTTP-capable MCP server using the following command and configure your client as mentioned in Quickstart section above.
+For local HTTP, register `http://127.0.0.1:8888/auth/callback` in your [OCI IAM confidential application](#authentication). Export `IDCS_DOMAIN`, `IDCS_CLIENT_ID`, and `IDCS_AUDIENCE` in your shell. Use your secret manager to supply `IDCS_CLIENT_SECRET` in the same environment. Podman reads these variables by name, keeping the secret value out of the command arguments.
+
+Run the locally built image with `--pull=never` and set `OCI_REGION` to your region.
+
 ```bash
-podman run -e ORACLE_MCP_HOST=0.0.0.0 -e ORACLE_MCP_PORT=8888 -e ORACLE_MCP_BASE_URL=http://127.0.0.1:8888 -e OCI_REGION=us-phoenix-1 -e IDCS_DOMAIN=<idcs_domain> -e IDCS_CLIENT_ID=<client_id> -e IDCS_CLIENT_SECRET=<client_secret> -e IDCS_AUDIENCE=<audience> -p 127.0.0.1:8888:8888 oracle.oci-cloud-mcp-server:latest
+podman run --rm --pull=never \
+  -e ORACLE_MCP_HOST=0.0.0.0 \
+  -e ORACLE_MCP_PORT=8888 \
+  -e ORACLE_MCP_BASE_URL=http://127.0.0.1:8888 \
+  -e OCI_REGION=us-phoenix-1 \
+  -e IDCS_DOMAIN -e IDCS_CLIENT_ID -e IDCS_CLIENT_SECRET -e IDCS_AUDIENCE \
+  -p 127.0.0.1:8888:8888 \
+  oracle.oci-cloud-mcp-server:latest
 ```
-For local development, keep `-p 127.0.0.1:8888:8888`. Changing it to `-p 8888:8888` exposes the server beyond localhost.
+
+Connect your [MCP client](#quick-start) to `http://127.0.0.1:8888/mcp`. Keep `-p 127.0.0.1:8888:8888` to publish the port only on the host's loopback interface. Omitting the host address (`-p 8888:8888`) can expose the server beyond localhost.
 
 ## Authentication
 
@@ -695,6 +711,8 @@ This project welcomes contributions from the community. Before submitting a pull
 request, please [review our contribution guide](./CONTRIBUTING.md).
 
 ## Security
+
+Use the [deployment checklist](./DEPLOYMENT_BEST_PRACTICES.md#pre-deployment-checklist) to verify who can reach the server and what they can do.
 
 Please consult the [security guide](./SECURITY.md) for our responsible security
 vulnerability disclosure process.

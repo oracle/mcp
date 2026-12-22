@@ -2,6 +2,8 @@
 
 This document lays out the best practices for an individual MCP server. You may use `oci-compute-mcp-server` as an example.
 
+When documenting how to run a server, use [MCP Server Deployment Best Practices](DEPLOYMENT_BEST_PRACTICES.md) to explain network exposure, caller access, and the permissions each tool needs.
+
 ## Typical MCP Server Structure
 
 ```

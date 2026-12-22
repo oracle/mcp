@@ -658,7 +658,7 @@ class TestImportClientBadCtor:
         )
 
         with pytest.raises(TypeError):
-            _import_client("oci.fake.BadClient")
+            _import_client("oci.fake.BadClient", additional_user_agent="test/1")
 
 
 class TestInvokeDefaultParams:

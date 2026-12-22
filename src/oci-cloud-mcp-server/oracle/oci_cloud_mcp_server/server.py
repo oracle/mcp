@@ -20,7 +20,7 @@ from types import ModuleType
 from typing import Annotated, Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple, get_args, get_origin
 
 import oci
-from oracle_mcp_common import IDCSHttpAuth, build_auth_context, build_idcs_http_auth
+from oracle_mcp_common import IDCSHttpAuth, build_additional_user_agent, build_auth_context, build_idcs_http_auth
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.utilities.auth import parse_scopes
@@ -51,8 +51,7 @@ mcp = FastMCP(
     instructions=_SERVER_INSTRUCTIONS,
 )
 
-_user_agent_name = __project__.split("oracle.", 1)[1].split("-server", 1)[0]
-_ADDITIONAL_UA = f"{_user_agent_name}/{__version__}"
+_MCP_INTEGRATION = os.getenv("OCI_MCP_INTEGRATION")
 _http_auth: IDCSHttpAuth | None = None
 known_paginated: set = {"get_rr_set"}
 _MODEL_SUFFIXES = ("_details", "_config", "_configuration", "_source_details")
@@ -570,8 +569,7 @@ def _get_http_config_and_signer() -> Tuple[Dict[str, Any], Any]:
         raise RuntimeError("HTTP authentication policy has not been initialized.")
     access_token = get_access_token()
     request_auth = _http_auth.context_for(access_token.token if access_token else None)
-    config = {**request_auth.config, "additional_user_agent": _ADDITIONAL_UA}
-    return config, request_auth.signer
+    return request_auth.config, request_auth.signer
 
 
 def _get_config_and_signer() -> Tuple[Dict[str, Any], Any]:
@@ -580,13 +578,13 @@ def _get_config_and_signer() -> Tuple[Dict[str, Any], Any]:
         return _get_http_config_and_signer()
 
     auth_context = build_auth_context()
-    config = {**auth_context.config, "additional_user_agent": _ADDITIONAL_UA}
-    return config, auth_context.signer
+    return auth_context.config, auth_context.signer
 
 
-def _import_client(client_fqn: str):
+def _import_client(client_fqn: str, *, additional_user_agent: str):
     cls = _get_client_class(client_fqn)
-    config, signer = _get_config_and_signer()
+    auth_config, signer = _get_config_and_signer()
+    config = {**auth_config, "additional_user_agent": additional_user_agent}
     client_kwargs = _get_oci_client_kwargs(signer)
     try:
         init_signature = inspect.signature(cls.__init__)
@@ -1479,7 +1477,14 @@ def invoke_oci_api(
             operation,
             _coerce_params_to_oci_models(client_fqn, operation, typed_params),
         )
-        client = _import_client(client_fqn)
+
+        additional_user_agent = build_additional_user_agent(
+            __project__,
+            __version__,
+            tool_name="invoke_oci_api",
+            integration=_MCP_INTEGRATION,
+        )
+        client = _import_client(client_fqn, additional_user_agent=additional_user_agent)
         method = _resolve_public_client_method(client, client_fqn, operation)
         uses_pagination = _supports_pagination(method, operation)
         logger.debug(f"invoke_oci_api final_params keys: {list(final_params.keys())}")

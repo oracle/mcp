@@ -145,9 +145,9 @@ class TestDiscoveryAndImportHelpers:
 
         monkeypatch.setattr("oracle.oci_cloud_mcp_server.server.inspect.signature", fake_signature)
 
-        client = _import_client("oci.fake.FakeClient")
+        client = _import_client("oci.fake.FakeClient", additional_user_agent="test/1")
 
-        assert client.config == {"region": "us-phoenix-1"}
+        assert client.config == {"region": "us-phoenix-1", "additional_user_agent": "test/1"}
         assert "signer" in client.kwargs
 
 

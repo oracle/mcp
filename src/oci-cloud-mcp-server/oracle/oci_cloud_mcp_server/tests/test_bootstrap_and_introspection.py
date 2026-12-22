@@ -1,18 +1,67 @@
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
+from importlib import import_module
+from importlib.metadata import version
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
 from oracle_mcp_common import AuthContext, AuthType
 from oracle.oci_cloud_mcp_server import server as cloud_server
 from oracle.oci_cloud_mcp_server.server import (
-    _ADDITIONAL_UA,
     _align_params_to_signature,
     _extract_expected_kwargs_from_source,
-    _get_config_and_signer,
     _import_client,
     main,
 )
 
 from oracle.oci_cloud_mcp_server.tests.sdk_fixtures import sdk_service_loader
+
+
+EXPECTED_UA = (
+    f"oci-cloud-mcp/{version('oracle.oci-cloud-mcp-server')} "
+    "mcp-tool/invoke_oci_api mcp-integration/console-ai"
+)
+
+
+@pytest.fixture(scope="class")
+def auth_server():
+    # Import with a known launcher setting without changing the server used by other tests.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("OCI_MCP_INTEGRATION", "console-ai")
+        patch.setenv("OCI_MCP_AUTH_TYPE", "auto")
+        patch.delenv("ORACLE_MCP_HOST", raising=False)
+        patch.delitem(sys.modules, cloud_server.__name__)
+        patch.delattr("oracle.oci_cloud_mcp_server.server")
+        yield import_module(cloud_server.__name__)
+
+
+@pytest.fixture
+def invoke_client(auth_server, monkeypatch):
+    # Capture the client used by each invocation, including concurrent HTTP callers.
+    current = ContextVar("client")
+
+    class Client:
+        def __init__(self, config, signer):
+            self.config = config
+            self.signer = signer
+
+        def get_instance(self, instance_id):
+            current.set(self)
+            return {"id": instance_id}
+
+    loader = sdk_service_loader(lambda name: SimpleNamespace(ComputeClient=Client), monkeypatch)
+    monkeypatch.setattr(auth_server, "_get_service_module", loader)
+
+    def invoke():
+        result = auth_server.invoke_oci_api(
+            "oci.core.ComputeClient", "get_instance", {"instance_id": "example"}
+        )
+        assert "error" not in result, result
+        return current.get()
+
+    return invoke
 
 
 class TestGetConfigAndSigner:
@@ -24,10 +73,10 @@ class TestGetConfigAndSigner:
         monkeypatch.setenv("IDCS_CLIENT_ID", "client-id")
         monkeypatch.setenv("IDCS_CLIENT_SECRET", "client-secret")
 
-    def test_http_propagates_common_request_context_error(self, monkeypatch):
+    def test_http_propagates_common_request_context_error(self, auth_server, monkeypatch):
         self._set_http_environment(monkeypatch)
         monkeypatch.setattr(
-            "oracle.oci_cloud_mcp_server.server.get_access_token",
+            auth_server, "get_access_token",
             lambda: SimpleNamespace(token="token"),
         )
         calls = []
@@ -36,74 +85,72 @@ class TestGetConfigAndSigner:
             calls.append(token)
             raise ValueError("HTTP requests require an explicit region or OCI_REGION.")
 
-        monkeypatch.setattr(cloud_server, "_http_auth", SimpleNamespace(context_for=context_for))
+        monkeypatch.setattr(auth_server, "_http_auth", SimpleNamespace(context_for=context_for))
 
         with pytest.raises(ValueError, match="OCI_REGION"):
-            _get_config_and_signer()
+            auth_server._get_config_and_signer()
         assert calls == ["token"]
 
-    def test_http_passes_missing_access_token_to_common_policy(self, monkeypatch):
+    def test_http_passes_missing_access_token_to_common_policy(self, auth_server, monkeypatch):
         self._set_http_environment(monkeypatch)
-        monkeypatch.setattr("oracle.oci_cloud_mcp_server.server.get_access_token", lambda: None)
+        monkeypatch.setattr(auth_server, "get_access_token", lambda: None)
         calls = []
 
         def context_for(token):
             calls.append(token)
             raise ValueError("HTTP requests require an authenticated IDCS access token.")
 
-        monkeypatch.setattr(cloud_server, "_http_auth", SimpleNamespace(context_for=context_for))
+        monkeypatch.setattr(auth_server, "_http_auth", SimpleNamespace(context_for=context_for))
 
         with pytest.raises(ValueError, match="authenticated IDCS access token"):
-            _get_config_and_signer()
+            auth_server._get_config_and_signer()
         assert calls == [None]
 
-    def test_http_requires_initialized_policy(self, monkeypatch):
+    def test_http_requires_initialized_policy(self, auth_server, monkeypatch):
         self._set_http_environment(monkeypatch)
         monkeypatch.setattr(
-            "oracle.oci_cloud_mcp_server.server.get_access_token",
+            auth_server, "get_access_token",
             lambda: SimpleNamespace(token="token"),
         )
-        monkeypatch.setattr(cloud_server, "_http_auth", None)
+        monkeypatch.setattr(auth_server, "_http_auth", None)
 
         with pytest.raises(RuntimeError, match="policy has not been initialized"):
-            _get_config_and_signer()
+            auth_server._get_config_and_signer()
 
-    def test_http_request_context_retains_exact_user_agent_and_is_caller_specific(self, monkeypatch):
+    def test_overlapping_http_clients_keep_caller_and_agent(self, auth_server, invoke_client, monkeypatch):
         self._set_http_environment(monkeypatch)
-        tokens = iter(("first-token", "second-token"))
         monkeypatch.setattr(
-            "oracle.oci_cloud_mcp_server.server.get_access_token",
-            lambda: SimpleNamespace(token=next(tokens)),
+            auth_server, "build_auth_context", lambda: pytest.fail("HTTP must use request authentication")
         )
-        first_signer = object()
-        second_signer = object()
+        caller = ContextVar("caller")
+        barrier = Barrier(2)
         contexts = {
-            "first-token": SimpleNamespace(config={"region": "us-chicago-1"}, signer=first_signer),
-            "second-token": SimpleNamespace(config={"region": "us-chicago-1"}, signer=second_signer),
+            token: SimpleNamespace(config={"region": region}, signer=object())
+            for token, region in (("first", "us-chicago-1"), ("second", "us-ashburn-1"))
         }
-        calls = []
 
         def context_for(token):
-            calls.append(token)
+            barrier.wait(timeout=5)
             return contexts[token]
 
-        monkeypatch.setattr(cloud_server, "_http_auth", SimpleNamespace(context_for=context_for))
-        monkeypatch.setattr(
-            "oracle.oci_cloud_mcp_server.server.build_auth_context",
-            lambda: pytest.fail("HTTP request authentication must not use the common provider"),
-        )
+        monkeypatch.setattr(auth_server, "get_access_token", lambda: SimpleNamespace(token=caller.get()))
+        monkeypatch.setattr(auth_server, "_http_auth", SimpleNamespace(context_for=context_for))
 
-        first_config, first_resolved_signer = _get_config_and_signer()
-        second_config, second_resolved_signer = _get_config_and_signer()
+        def create_client(token):
+            caller.set(token)
+            return invoke_client()
 
-        assert first_config == {
-            "region": "us-chicago-1",
-            "additional_user_agent": _ADDITIONAL_UA,
-        }
-        assert second_config == first_config
-        assert first_resolved_signer is first_signer
-        assert second_resolved_signer is second_signer
-        assert calls == ["first-token", "second-token"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(create_client, contexts)
+
+        assert first is not second
+        assert first.config is not second.config
+        for client, context, region in zip(
+            (first, second), contexts.values(), ("us-chicago-1", "us-ashburn-1"), strict=True
+        ):
+            assert context.config == {"region": region}
+            assert client.config == {"region": region, "additional_user_agent": EXPECTED_UA}
+            assert client.signer is context.signer
 
     @pytest.mark.parametrize(
         "auth_type",
@@ -113,12 +160,13 @@ class TestGetConfigAndSigner:
             AuthType.IDENTITY_DOMAIN_UPST,
             AuthType.INSTANCE_PRINCIPAL,
             AuthType.RESOURCE_PRINCIPAL,
+            AuthType.RESOURCE_PRINCIPAL_V212,
             AuthType.INSTANCE_PRINCIPAL_DELEGATION,
             AuthType.RESOURCE_PRINCIPAL_DELEGATION,
             AuthType.OKE_WORKLOAD_IDENTITY,
         ],
     )
-    def test_common_auth_context_retains_exact_user_agent(self, monkeypatch, auth_type):
+    def test_client_receives_auth_context_and_user_agent(self, auth_server, invoke_client, monkeypatch, auth_type):
         signer = object()
         context_config = {"region": "us-chicago-1", "auth_type_marker": auth_type.value}
         auth_context = AuthContext(
@@ -130,18 +178,19 @@ class TestGetConfigAndSigner:
             profile_name=None,
         )
         monkeypatch.setattr(
-            "oracle.oci_cloud_mcp_server.server.build_auth_context",
+            auth_server, "build_auth_context",
             lambda: auth_context,
         )
 
-        config, resolved_signer = _get_config_and_signer()
+        client = invoke_client()
 
-        assert config == {**context_config, "additional_user_agent": _ADDITIONAL_UA}
-        assert resolved_signer is signer
-        assert "additional_user_agent" not in auth_context.config
+        assert client.config == {**context_config, "additional_user_agent": EXPECTED_UA}
+        assert client.signer is signer
+        assert auth_context.config == {"region": "us-chicago-1", "auth_type_marker": auth_type.value}
+        assert client.config is not auth_context.config
 
     def test_inherited_default_session_token_does_not_replace_named_api_key_profile(
-        self, monkeypatch, tmp_path
+        self, invoke_client, monkeypatch, tmp_path
     ):
         key_file = tmp_path / "team-key.pem"
         key_file.write_text("unused test key", encoding="utf-8")
@@ -174,14 +223,35 @@ region=us-chicago-1
             lambda *args, **kwargs: pytest.fail("inherited session token selected the wrong principal"),
         )
 
-        config, signer = _get_config_and_signer()
+        client = invoke_client()
 
-        assert signer is api_signer
+        assert client.signer is api_signer
         assert api_calls[0]["tenancy"] == "team-tenancy"
-        assert config["additional_user_agent"] == _ADDITIONAL_UA
+        assert client.config["additional_user_agent"] == EXPECTED_UA
+
+    def test_auto_selects_direct_session_token(self, auth_server, invoke_client, monkeypatch, tmp_path):
+        token = tmp_path / "token"
+        token.write_text("test-token", encoding="utf-8")
+        key = tmp_path / "key.pem"
+        key.write_text("unused", encoding="utf-8")
+        profile = tmp_path / "config"
+        profile.write_text(
+            f"[SESSION]\nregion=us-chicago-1\nkey_file={key}\nsecurity_token_file={token}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("OCI_CONFIG_FILE", str(profile))
+        monkeypatch.setenv("OCI_CONFIG_PROFILE", "SESSION")
+        signer = object()
+        monkeypatch.setattr(auth_server.oci.signer, "load_private_key_from_file", lambda *a, **kw: object())
+        monkeypatch.setattr(auth_server.oci.auth.signers, "SecurityTokenSigner", lambda token, key: signer)
+
+        client = invoke_client()
+
+        assert client.signer is signer
+        assert client.config["additional_user_agent"] == EXPECTED_UA
 
     def test_direct_session_token_failure_does_not_fall_back_to_api_key(
-        self, monkeypatch, tmp_path
+        self, auth_server, monkeypatch, tmp_path
     ):
         missing_token = tmp_path / "missing-token"
         key_file = tmp_path / "session-key.pem"
@@ -206,7 +276,7 @@ region=us-chicago-1
         )
 
         with pytest.raises(ValueError, match="Unable to read security_token_file"):
-            _get_config_and_signer()
+            auth_server._get_config_and_signer()
 
 
 class TestAlignParamsToSignatureIntrospectionFailure:
@@ -266,13 +336,13 @@ class TestMainHttpRun:
 class TestImportClientValidation:
     def test_client_fqn_without_dot_raises(self):
         with pytest.raises(ValueError):
-            _import_client("ComputeClient")
+            _import_client("ComputeClient", additional_user_agent="test/1")
 
     def test_attribute_not_a_class_raises(self, monkeypatch):
         fake_mod = SimpleNamespace(NotClass=42)
         monkeypatch.setattr('oracle.oci_cloud_mcp_server.server._get_service_module', sdk_service_loader(lambda name: fake_mod, monkeypatch))
         with pytest.raises(ValueError):
-            _import_client("oci.fake.NotClass")
+            _import_client("oci.fake.NotClass", additional_user_agent="test/1")
 
 
 class TestExtractExpectedKwargs:

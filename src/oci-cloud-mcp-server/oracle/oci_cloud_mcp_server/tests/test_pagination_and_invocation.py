@@ -116,10 +116,10 @@ class TestImportClientHappyPath:
             lambda: ({"x": 1}, object()),
         )
 
-        inst = _import_client("oci.fake.GoodClient")
+        inst = _import_client("oci.fake.GoodClient", additional_user_agent="test/1")
         assert isinstance(inst, GoodClient)
         assert constructed["called"] is True
-        assert constructed["args"][0] == {"x": 1}
+        assert constructed["args"][0] == {"x": 1, "additional_user_agent": "test/1"}
         assert "signer" in constructed["kwargs"]
 
 

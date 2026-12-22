@@ -1107,15 +1107,15 @@ wheels = [
 
 [[package]]
 name = "oracle-mcp-common"
-version = "0.3.0"
+version = "0.3.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastmcp" },
     { name = "oci" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/03/4d93503fc250fd9826371548afdeffd73bea99bddef15ce90eb8b38a38cd/oracle_mcp_common-0.3.0.tar.gz", hash = "sha256:44647078fd8b0f36730b94515074209db269949136f7170d910feefff861c417", size = 29416, upload-time = "2026-11-19T21:00:39.409Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3b/02/949e4cb5b1b6bab6f8c571e4304cedd620932fd23281d203e63d665ab464/oracle_mcp_common-0.3.1.tar.gz", hash = "sha256:37a926064b19811e19463bd7edc3a9827fb3a727eb7bf9f42a5fd715ece4e601", size = 31664, upload-time = "2026-12-21T20:22:37.448Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/1b/31f80e7b4ee66174dbd872f699b35ec43de25ab548af42453cbfc7791dc8/oracle_mcp_common-0.3.0-py3-none-any.whl", hash = "sha256:faebfbabe55e16e19648a44a394b1b8c30603335a513242b156531bd4c249240", size = 16995, upload-time = "2026-11-19T21:00:38.321Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/65/d31460154ac8eb4bf7dfe61196213b7ac22ac9efd3c3d2f8600fb9769229/oracle_mcp_common-0.3.1-py3-none-any.whl", hash = "sha256:e2bc3eafe3e23cd3aaf3dd8e110f113ed9c6d853a080eeda874c4482a9ad67f9", size = 18617, upload-time = "2026-12-21T20:22:36.569Z" },
 ]
 
 [[package]]
@@ -1139,7 +1139,7 @@ dev = [
 requires-dist = [
     { name = "fastmcp", specifier = "==4.2.2" },
     { name = "oci", specifier = "==2.185.1" },
-    { name = "oracle-mcp-common", specifier = ">=0.3.0,<0.4.0" },
+    { name = "oracle-mcp-common", specifier = ">=0.3.1,<0.4.0" },
 ]
 
 [package.metadata.requires-dev]

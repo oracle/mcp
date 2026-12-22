@@ -12,7 +12,6 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from oracle.oci_cloud_mcp_server.server import (
-    _ADDITIONAL_UA,
     _align_params_to_signature,
     _coerce_params_to_oci_models,
     _describe_model_class,
@@ -32,13 +31,13 @@ from oracle.oci_cloud_mcp_server.tests.sdk_fixtures import sdk_models
 class TestImportClientAndModels:
     def test_import_client_requires_dotted_fqn(self):
         with pytest.raises(ValueError):
-            _import_client("InvalidFQNWithoutDot")
+            _import_client("InvalidFQNWithoutDot", additional_user_agent="test/1")
 
     def test_import_client_raises_when_attr_not_class(self):
         with mock_sdk_services() as m_import:
             m_import.return_value = SimpleNamespace(Fake=123)  # not a class
             with pytest.raises(ValueError):
-                _import_client("oci.fake.Fake")
+                _import_client("oci.fake.Fake", additional_user_agent="test/1")
 
     def test_import_models_module_rejects_unknown_service(self):
         with pytest.raises(ValueError, match="Unknown OCI SDK service"):
@@ -336,7 +335,7 @@ class TestImportClientInstantiation:
         ):
             m_import.return_value = fake_module
             m_cfg.return_value = ({"k": "v"}, object())
-            inst = _import_client("oci.fake.FakeClient")
+            inst = _import_client("oci.fake.FakeClient", additional_user_agent="test/1")
             assert isinstance(inst, FakeClient)
 
     def test_import_client_passes_circuit_breaker_to_kwargs_capable_client(self):
@@ -354,7 +353,7 @@ class TestImportClientInstantiation:
             signer = object()
             m_import.return_value = fake_module
             m_cfg.return_value = ({"k": "v"}, signer)
-            inst = _import_client("oci.fake.FakeClient")
+            inst = _import_client("oci.fake.FakeClient", additional_user_agent="test/1")
 
         assert isinstance(inst.kwargs["circuit_breaker_strategy"], oci.circuit_breaker.CircuitBreakerStrategy)
         assert callable(inst.kwargs["circuit_breaker_callback"])

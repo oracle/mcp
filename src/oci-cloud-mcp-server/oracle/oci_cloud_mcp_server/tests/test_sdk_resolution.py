@@ -67,7 +67,7 @@ async def test_parameter_error_hints_reuse_the_validated_sdk_method(monkeypatch)
 
     lookups_before_execution = []
 
-    def construct(fqn):
+    def construct(fqn, *, additional_user_agent):
         lookups_before_execution.append(resolver.call_count)
         return ExecutionClient()
 

@@ -37,6 +37,33 @@ def auth_server():
         yield import_module(cloud_server.__name__)
 
 
+@pytest.fixture
+def invoke_client(auth_server, monkeypatch):
+    # Capture the client used by each invocation, including concurrent HTTP callers.
+    current = ContextVar("client")
+
+    class Client:
+        def __init__(self, config, signer):
+            self.config = config
+            self.signer = signer
+
+        def get_instance(self, instance_id):
+            current.set(self)
+            return {"id": instance_id}
+
+    loader = sdk_service_loader(lambda name: SimpleNamespace(ComputeClient=Client), monkeypatch)
+    monkeypatch.setattr(auth_server, "_get_service_module", loader)
+
+    def invoke():
+        result = auth_server.invoke_oci_api(
+            "oci.core.ComputeClient", "get_instance", {"instance_id": "example"}
+        )
+        assert "error" not in result, result
+        return current.get()
+
+    return invoke
+
+
 class TestGetConfigAndSigner:
     @staticmethod
     def _set_http_environment(monkeypatch):
@@ -90,7 +117,7 @@ class TestGetConfigAndSigner:
         with pytest.raises(RuntimeError, match="policy has not been initialized"):
             auth_server._get_config_and_signer()
 
-    def test_overlapping_http_clients_preserve_caller_and_user_agent(self, auth_server, monkeypatch):
+    def test_overlapping_http_clients_keep_caller_and_agent(self, auth_server, invoke_client, monkeypatch):
         self._set_http_environment(monkeypatch)
         monkeypatch.setattr(
             auth_server, "build_auth_context", lambda: pytest.fail("HTTP must use request authentication")
@@ -106,18 +133,12 @@ class TestGetConfigAndSigner:
             barrier.wait(timeout=5)
             return contexts[token]
 
-        class Client:
-            def __init__(self, config, signer):
-                self.config = config
-                self.signer = signer
-
         monkeypatch.setattr(auth_server, "get_access_token", lambda: SimpleNamespace(token=caller.get()))
         monkeypatch.setattr(auth_server, "_http_auth", SimpleNamespace(context_for=context_for))
-        monkeypatch.setattr(auth_server, "_get_client_class", lambda name: Client)
 
         def create_client(token):
             caller.set(token)
-            return auth_server._import_client("oci.core.ComputeClient")
+            return invoke_client()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(create_client, contexts)
@@ -145,7 +166,7 @@ class TestGetConfigAndSigner:
             AuthType.OKE_WORKLOAD_IDENTITY,
         ],
     )
-    def test_common_auth_context_retains_exact_user_agent(self, auth_server, monkeypatch, auth_type):
+    def test_client_receives_auth_context_and_user_agent(self, auth_server, invoke_client, monkeypatch, auth_type):
         signer = object()
         context_config = {"region": "us-chicago-1", "auth_type_marker": auth_type.value}
         auth_context = AuthContext(
@@ -161,15 +182,15 @@ class TestGetConfigAndSigner:
             lambda: auth_context,
         )
 
-        config, resolved_signer = auth_server._get_config_and_signer()
+        client = invoke_client()
 
-        assert config == {**context_config, "additional_user_agent": EXPECTED_UA}
-        assert resolved_signer is signer
+        assert client.config == {**context_config, "additional_user_agent": EXPECTED_UA}
+        assert client.signer is signer
         assert auth_context.config == {"region": "us-chicago-1", "auth_type_marker": auth_type.value}
-        assert config is not auth_context.config
+        assert client.config is not auth_context.config
 
     def test_inherited_default_session_token_does_not_replace_named_api_key_profile(
-        self, auth_server, monkeypatch, tmp_path
+        self, invoke_client, monkeypatch, tmp_path
     ):
         key_file = tmp_path / "team-key.pem"
         key_file.write_text("unused test key", encoding="utf-8")
@@ -202,13 +223,13 @@ region=us-chicago-1
             lambda *args, **kwargs: pytest.fail("inherited session token selected the wrong principal"),
         )
 
-        config, signer = auth_server._get_config_and_signer()
+        client = invoke_client()
 
-        assert signer is api_signer
+        assert client.signer is api_signer
         assert api_calls[0]["tenancy"] == "team-tenancy"
-        assert config["additional_user_agent"] == EXPECTED_UA
+        assert client.config["additional_user_agent"] == EXPECTED_UA
 
-    def test_auto_selects_direct_session_token(self, auth_server, monkeypatch, tmp_path):
+    def test_auto_selects_direct_session_token(self, auth_server, invoke_client, monkeypatch, tmp_path):
         token = tmp_path / "token"
         token.write_text("test-token", encoding="utf-8")
         key = tmp_path / "key.pem"
@@ -224,10 +245,10 @@ region=us-chicago-1
         monkeypatch.setattr(auth_server.oci.signer, "load_private_key_from_file", lambda *a, **kw: object())
         monkeypatch.setattr(auth_server.oci.auth.signers, "SecurityTokenSigner", lambda token, key: signer)
 
-        config, resolved = auth_server._get_config_and_signer()
+        client = invoke_client()
 
-        assert resolved is signer
-        assert config["additional_user_agent"] == EXPECTED_UA
+        assert client.signer is signer
+        assert client.config["additional_user_agent"] == EXPECTED_UA
 
     def test_direct_session_token_failure_does_not_fall_back_to_api_key(
         self, auth_server, monkeypatch, tmp_path
@@ -315,13 +336,13 @@ class TestMainHttpRun:
 class TestImportClientValidation:
     def test_client_fqn_without_dot_raises(self):
         with pytest.raises(ValueError):
-            _import_client("ComputeClient")
+            _import_client("ComputeClient", additional_user_agent="test/1")
 
     def test_attribute_not_a_class_raises(self, monkeypatch):
         fake_mod = SimpleNamespace(NotClass=42)
         monkeypatch.setattr('oracle.oci_cloud_mcp_server.server._get_service_module', sdk_service_loader(lambda name: fake_mod, monkeypatch))
         with pytest.raises(ValueError):
-            _import_client("oci.fake.NotClass")
+            _import_client("oci.fake.NotClass", additional_user_agent="test/1")
 
 
 class TestExtractExpectedKwargs:

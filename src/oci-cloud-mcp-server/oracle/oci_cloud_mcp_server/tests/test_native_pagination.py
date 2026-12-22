@@ -43,7 +43,7 @@ def mock_execution(monkeypatch, sdk_class, operation, responses):
     fake_class = type(sdk_class.__name__, (), {operation: staticmethod(execute)})
     monkeypatch.setattr(
         "oracle.oci_cloud_mcp_server.server._import_client",
-        lambda fqn: fake_class(),
+        lambda fqn, *, additional_user_agent: fake_class(),
     )
     return captured
 

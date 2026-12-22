@@ -341,6 +341,27 @@ unattributed. Older clients and unconfigured launchers can both omit it.
 Retries and pagination can produce several OCI requests per invocation.
 Discovery makes no service requests, and an invocation can fail before sending one.
 
+#### Adding a tool that calls OCI
+
+Follow [`invoke_oci_api`](oracle/oci_cloud_mcp_server/server.py) and build the
+user agent inside the tool, just before creating its SDK client. Pass the
+registered MCP tool name, even when the tool can call many SDK operations.
+
+```python
+additional_user_agent = build_additional_user_agent(
+    __project__,
+    __version__,
+    tool_name="invoke_oci_api",
+    integration=_MCP_INTEGRATION,
+)
+client = _import_client(client_fqn, additional_user_agent=additional_user_agent)
+```
+
+Only the integration setting is read at startup. The client factory copies
+the authentication config and adds the tool's user agent to that copy.
+Reuse the client for retries and pages within the invocation. Never change a
+shared client's user agent to switch tools or callers.
+
 ## Security and privacy
 
 All actions are performed with the permissions of the selected OCI principal or authenticated HTTP user. Follow best practices:

@@ -63,13 +63,16 @@ def _check_requests(server, label):
     with (
         patch.object(server, "build_auth_context", return_value=auth),
         patch.object(requests.Session, "send", send),
+        patch.object(
+            server, "build_additional_user_agent", wraps=server.build_additional_user_agent
+        ) as build,
     ):
-        assert server._get_config_and_signer()[0]["additional_user_agent"] == expected
         result = server.invoke_oci_api(
             "oci.core.ComputeClient", "list_instances", {"compartment_id": "example"}, result_mode="full"
         )
 
     assert "data" in result and len(result["data"]) == 2, result
+    build.assert_called_once()
     assert len(sent) == 2
     assert "page=second" in sent[1].url
     if suffix := os.getenv("OCI_SDK_APPEND_USER_AGENT"):
@@ -78,6 +81,24 @@ def _check_requests(server, label):
         header = request.headers["User-Agent"]
         assert header.startswith(f"Oracle-PythonSDK/{version('oci')} (python ")
         assert header.split(") ", 1)[1] == expected
+
+
+def test_client_attribution_is_scoped_to_each_tool(monkeypatch):
+    from oracle.oci_cloud_mcp_server import server
+
+    class Client:
+        def __init__(self, config, **kwargs):
+            self.config = config
+
+    shared = {"region": "us-ashburn-1"}
+    monkeypatch.setattr(server, "_get_client_class", lambda name: Client)
+    monkeypatch.setattr(server, "_get_config_and_signer", lambda: (shared, None))
+    first = server._import_client("oci.core.ComputeClient", additional_user_agent="test/1 mcp-tool/first")
+    second = server._import_client("oci.core.ComputeClient", additional_user_agent="test/1 mcp-tool/second")
+
+    assert first.config == {"region": "us-ashburn-1", "additional_user_agent": "test/1 mcp-tool/first"}
+    assert second.config == {"region": "us-ashburn-1", "additional_user_agent": "test/1 mcp-tool/second"}
+    assert shared == {"region": "us-ashburn-1"}
 
 
 def test_discovery_never_constructs_clients(monkeypatch):

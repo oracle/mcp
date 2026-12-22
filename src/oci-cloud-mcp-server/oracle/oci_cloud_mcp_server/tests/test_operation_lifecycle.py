@@ -86,7 +86,7 @@ def test_deprecation_is_not_retirement(monkeypatch):
             """List records with a deprecated attribute."""
 
     monkeypatch.setattr(server, "_get_client_class", lambda name: ExampleClient)
-    monkeypatch.setattr(server, "_import_client", lambda name: ExampleClient())
+    monkeypatch.setattr(server, "_import_client", lambda name, *, additional_user_agent: ExampleClient())
     monkeypatch.setattr(server, "_import_models_module_from_client_fqn", lambda name: None)
     result = server.invoke_oci_api("oci.example.ExampleClient", "list_items", result_mode="full")
     assert result["data"] == ["item"]
@@ -104,7 +104,7 @@ def mock_sdk_transport(monkeypatch, client):
     sdk.base_client = Mock()
     sdk.base_client.get_preferred_retry_strategy.return_value = oci.retry.NoneRetryStrategy()
     sdk.retry_strategy = sdk.circuit_breaker_callback = None
-    monkeypatch.setattr(server, "_import_client", lambda fqn: sdk)
+    monkeypatch.setattr(server, "_import_client", lambda fqn, *, additional_user_agent: sdk)
     return sdk.base_client.call_api
 
 

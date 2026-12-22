@@ -367,6 +367,25 @@ def test_search_counts_identical_enriched_results_once(monkeypatch):
     assert detail_lookups == ["A", "B"]
 
 
+@pytest.mark.parametrize(("limit", "expected"), [(2, ["A", "A"]), (3, ["A", "A", "B"])])
+def test_search_default_mode_returns_one_result_per_listing_match(monkeypatch, limit, expected):
+    # Without require_priced the tool returns the first `limit` listing matches, each enriched
+    # via its SKU detail, as before: two distinct listing rows for SKU A that the SKU detail
+    # turns into the same item stay two results, and the result is not cut short of `limit`.
+    a_first, a_second, b = _priced_listing([("USD", 10), ("USD", 15), ("USD", 20)])
+    a_first["partNumber"] = a_second["partNumber"] = "A"
+    b["partNumber"] = "B"
+    _serve_listing(monkeypatch, [a_first, a_second, b], details={"A": [a_first], "B": [b]})
+
+    result = asyncio.run(
+        server.pricing_search_name("Compute", currency="USD", limit=limit, require_priced=False)
+    )
+
+    assert [item["partNumber"] for item in result["items"]] == expected
+    assert result["returned"] == limit
+    assert "incomplete" not in result
+
+
 @pytest.mark.parametrize("require_priced", [True, False])
 def test_search_skips_a_malformed_price_instead_of_failing(monkeypatch, require_priced):
     # A non-scalar price value must not abort the search in either mode.

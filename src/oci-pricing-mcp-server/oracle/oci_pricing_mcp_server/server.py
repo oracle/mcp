@@ -684,7 +684,10 @@ async def pricing_search_name_impl(
                         if not require_priced:
                             got = await _enrich_with_alt_currency_if_zero(client, got, pn, cur)
 
-                if not require_priced or _has_positive_price(raw, cur):
+                if not require_priced:
+                    # Default mode returns the first `limit` listing matches, one result each.
+                    enriched.append(got)
+                elif _has_positive_price(raw, cur):
                     key = _item_key(got)
                     if key in enriched_keys:
                         # Two listing rows that became the same item after enrichment
@@ -692,8 +695,8 @@ async def pricing_search_name_impl(
                         continue
                     enriched_keys.add(key)
                     enriched.append(got)
-                    if len(enriched) >= lim:
-                        break
+                if len(enriched) >= lim:
+                    break
 
             result: dict[str, Any] = {
                 "kind": "search",

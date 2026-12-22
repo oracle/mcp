@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Fill `pricing_search_name` results up to `limit` when `require_priced=True`. The limit was applied before unpriced hits were dropped, so a search could return fewer items than requested even though more priced matches existed in the listing. The extra SKU lookups are capped at three per requested item (matches without a SKU do not count), and the result is marked `incomplete` when that budget runs out.
+- `require_priced=True` now keeps only items priced in the requested currency; an item priced only in another currency was counted as priced.
+- A failing SKU lookup in `pricing_search_name` no longer discards the whole result: items already collected are returned, the remaining hits keep their listing price, and the result is marked `incomplete`. The tool help and README describe `incomplete` and the `incompleteReason` values.
+
 ## 0.3.1
 
 ### Fixed

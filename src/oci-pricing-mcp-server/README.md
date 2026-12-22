@@ -172,8 +172,16 @@ Test-only helpers (used by functional tests; **not needed** for normal use):
    * ≥5 chars → **space-insensitive substring** + **similarity**
    * Aliases (e.g., `adb→autonomous database`, `oss→object storage`, `oke→kubernetes engine`)
    * `limit` **clamped to ≤20**; `max_pages` **clamped to 1–10**
-   * `require_priced=True` → keep only items with `model` + `value`
+   * `require_priced=True` → keep only items with a positive unit price in the requested currency, looking past unpriced matches to fill `limit` (at most 3 SKU lookups per requested item; matches without a SKU are checked from the listing and do not use them)
    * Items with `value == 0` may include `note: "zero-price-or-free-tier-only"` if detected.
+   * If the search stopped early, the result has `"incomplete": true` and an `incompleteReason`:
+
+     | `incompleteReason` | Meaning |
+     | --- | --- |
+     | `lookup-budget-exhausted` | `require_priced=True` found fewer than `limit` priced items within its SKU lookup budget. More priced matches may exist; use a more specific query or a higher `limit`. |
+     | `sku-lookup-failed` | An SKU lookup failed over HTTP. That item and the ones after it were not looked up by SKU and keep their price from the listing. Retry to get the per-SKU prices. |
+
+     Both fields are absent otherwise: fewer than `limit` items then means there were no more matches in the listing pages read (see `max_pages`).
 
 3. **`ping()`**
    Health check; returns `"ok"`.

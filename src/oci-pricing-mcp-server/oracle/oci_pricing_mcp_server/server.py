@@ -16,7 +16,9 @@ import difflib
 import os
 import re
 import unicodedata
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
+from itertools import islice
 from typing import Any, TypedDict
 from urllib.parse import urljoin, urlparse
 
@@ -278,20 +280,51 @@ _MIN_VARIANT_LENGTH = 3
 _MIN_LONG_VARIANT_LENGTH = 5
 
 
-def search_items(
+def _search_rows(
     items: list[dict[str, Any]],
     query: str,
-    limit: int = 12,
+    limit: int | None = 12,
     prefer_currency: str | None = None,
-) -> list[SimplifiedItem]:
+    keep_currency_label: bool = False,
+) -> Iterable[tuple[dict[str, Any], SimplifiedItem]]:
     """
-    Fuzzy name search:
+    Fuzzy name search, returning each matched listing row with its simplified form.
+
+    With `limit=None` the matches are produced lazily, one at a time, so a caller can stop
+    as soon as it has enough. `keep_currency_label` keeps two rows apart when they only
+    differ in whether their price carries a currency label (simplify() fills a missing
+    label with `prefer_currency`, which would otherwise make them look identical).
+
     - Short variants require whole-word matches to reduce false hits.
     - Long variants use space-insensitive substring or similarity matching (≥0.90).
     - Expand aliases only when query == alias or query == full name or query contains full name.
     - If query intends 'Autonomous Database', require both 'autonomous' and 'database'.
     - On return, pass each hit through simplify(..., prefer_currency) so items[*].currencyCode is always populated.
     """
+    rows = _iter_search_rows(items, query, prefer_currency, keep_currency_label)
+    return rows if limit is None else list(islice(rows, limit))
+
+
+def _hashable(value: Any) -> Any:
+    """Return `value` if it can be a set member, otherwise a stable text form of it."""
+    try:
+        hash(value)
+    except TypeError:
+        return repr(value)
+    return value
+
+
+def _item_key(item: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
+    """Dedup key for a simplified item; a malformed (unhashable) price must not raise."""
+    return tuple((k, _hashable(v)) for k, v in sorted(item.items(), key=lambda kv: kv[0]))
+
+
+def _iter_search_rows(
+    items: list[dict[str, Any]],
+    query: str,
+    prefer_currency: str | None,
+    keep_currency_label: bool,
+) -> Iterator[tuple[dict[str, Any], SimplifiedItem]]:
     qn = norm(query)
 
     # Intent: Autonomous Database?
@@ -311,7 +344,7 @@ def search_items(
     ]
     long_variants = [v for v in variants if len(v) >= _MIN_LONG_VARIANT_LENGTH]
 
-    res: list[SimplifiedItem] = []
+    seen: set[tuple[Any, ...]] = set()
     for it in items:
         fields = [
             str(it.get(k, ""))
@@ -333,11 +366,22 @@ def search_items(
         )
         if hit:
             sm = simplify(it, prefer_currency)
-            if sm not in res:
-                res.append(sm)
-                if len(res) >= limit:
-                    break
-    return res
+            key: tuple[Any, ...] = _item_key(sm)
+            if keep_currency_label:
+                key += (_pick_price(it, prefer_currency)[2],)
+            if key not in seen:
+                seen.add(key)
+                yield it, sm
+
+
+def search_items(
+    items: list[dict[str, Any]],
+    query: str,
+    limit: int = 12,
+    prefer_currency: str | None = None,
+) -> list[SimplifiedItem]:
+    """Fuzzy name search returning only the simplified hits (see _search_rows)."""
+    return [sm for _, sm in _search_rows(items, query, limit, prefer_currency)]
 
 
 # -------------------- tiny utils --------------------
@@ -531,6 +575,27 @@ async def pricing_get_sku_impl(
         }
 
 
+# Most SKU lookups pricing_search_name makes per requested item when require_priced=True
+REQUIRE_PRICED_LOOKUP_FACTOR = 3
+
+
+def _has_positive_price(raw_item: dict[str, Any], currency: str) -> bool:
+    """
+    True when the raw API item has a positive unit price labelled exactly `currency`.
+
+    Works on the upstream item, not on simplify()'s output: simplify() fills a missing
+    currencyCode with the requested currency for display, and that fallback must not
+    count as a price in `currency`.
+    """
+    _, value, ccy = _pick_price(raw_item, currency)
+    if ccy != currency or value is None:
+        return False
+    try:
+        return float(value) > 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 async def pricing_search_name_impl(
     query: str,
     currency: str | None = None,
@@ -565,37 +630,75 @@ async def pricing_search_name_impl(
     try:
         async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
             items = [it async for it in iter_all(client, cur, pages)]
-            hits = search_items(items, q, lim, prefer_currency=cur)
+            # require_priced drops unpriced hits, so it reads matches one at a time past the
+            # first `limit`, until `limit` priced items are found or the SKU lookup budget is
+            # spent. Only matches that need a SKU request use the budget.
+            budget = lim * REQUIRE_PRICED_LOOKUP_FACTOR
+            candidates = (
+                _search_rows(items, q, None, prefer_currency=cur, keep_currency_label=True)
+                if require_priced
+                else _search_rows(items, q, lim, prefer_currency=cur)
+            )
 
             # Enrich each hit via SKU endpoint to pick the most precise price in requested currency
             enriched: list[dict[str, Any]] = []
-            for sm in hits:
+            enriched_keys: set[tuple[tuple[str, Any], ...]] = set()
+            # SKU detail already fetched in this search, by part number: two listing rows
+            # for the same SKU (e.g. with and without a currency label) share one lookup.
+            details: dict[str, list[dict[str, Any]]] = {}
+            lookup_failed = False
+            budget_exhausted = False
+            lookups = 0
+            for raw, sm in candidates:
                 pn = sm.get("partNumber")
                 got = sm
-                if pn:
-                    detail = await fetch(client, API, {"partNumber": pn, "currencyCode": cur})
-                    det_items = detail.get("items") or []
-                    if det_items:
-                        got = simplify(det_items[0], cur)
-                        if not got.get("currencyCode"):
-                            got["currencyCode"] = cur
+                if pn and not lookup_failed:
+                    if pn in details:
+                        det_items = details[pn]
+                    else:
+                        if require_priced and lookups >= budget:
+                            budget_exhausted = True
+                            break
+                        lookups += 1
+                        try:
+                            detail = await fetch(
+                                client, API, {"partNumber": pn, "currencyCode": cur}
+                            )
+                        except httpx.HTTPError:
+                            # Keep what was collected so far; the remaining hits keep their
+                            # listing price instead of failing the whole search.
+                            lookup_failed = True
+                            det_items = []
+                        else:
+                            det_items = details[pn] = detail.get("items") or []
+                    if not lookup_failed:
+                        if det_items:
+                            # Replace the checked and the displayed price together
+                            raw = det_items[0]
+                            got = simplify(raw, cur)
+                            if not got.get("currencyCode"):
+                                got["currencyCode"] = cur
 
-                    # Add alternate-currency reference when zero/missing
-                    got = await _enrich_with_alt_currency_if_zero(client, got, pn, cur)
+                        # Add alternate-currency reference when zero/missing (useless for
+                        # items that require_priced is about to drop)
+                        if not require_priced:
+                            got = await _enrich_with_alt_currency_if_zero(client, got, pn, cur)
 
-                if require_priced:
-                    # Keep only items with positive value in the requested currency
-                    try:
-                        if got.get("model") is not None and got.get("value") is not None:
-                            if float(got["value"]) > 0.0:
-                                enriched.append(got)
-                    except Exception:
-                        # Non-numeric value -> drop when require_priced
-                        pass
-                else:
+                if not require_priced:
+                    # Default mode returns the first `limit` listing matches, one result each.
                     enriched.append(got)
+                elif _has_positive_price(raw, cur):
+                    key = _item_key(got)
+                    if key in enriched_keys:
+                        # Two listing rows that became the same item after enrichment
+                        # count once toward `limit`.
+                        continue
+                    enriched_keys.add(key)
+                    enriched.append(got)
+                if len(enriched) >= lim:
+                    break
 
-            return {
+            result: dict[str, Any] = {
                 "kind": "search",
                 "query": q,
                 "currency": cur,
@@ -603,6 +706,12 @@ async def pricing_search_name_impl(
                 "items": enriched,
                 "note": "fuzzy search; per-item price enriched via SKU endpoint",
             }
+            if lookup_failed or budget_exhausted:
+                result["incomplete"] = True
+                result["incompleteReason"] = (
+                    "sku-lookup-failed" if lookup_failed else "lookup-budget-exhausted"
+                )
+            return result
     except httpx.HTTPError as e:
         return {"kind": "error", "note": "http-error", "error": str(e), "items": []}
 
@@ -668,7 +777,13 @@ async def pricing_search_name(
       - require_priced (bool, optional): If true, only return items with a positive unit price in the requested currency.
 
     Returns:
-      - {"kind":"search", "query", "currency", "returned", "items":[...], "note":"fuzzy search; per-item price enriched via SKU endpoint"}
+      - {"kind":"search", "query", "currency", "returned", "items":[...], "note":"fuzzy search; per-item price enriched via SKU endpoint", "incomplete"?, "incompleteReason"?}
+      - "incomplete" (true) is present only when the search stopped early; "incompleteReason" then says why:
+          - "lookup-budget-exhausted": require_priced found fewer than `limit` priced items within its SKU lookup budget
+            (3 lookups per requested item; matches without a SKU do not use it). More priced matches may exist; use a more specific query or a higher limit.
+          - "sku-lookup-failed": an SKU lookup failed over HTTP. That item and the ones after it were not looked up by SKU
+            and keep their price from the listing. Retry to get the per-SKU prices.
+      - Fewer than `limit` items without "incomplete" means there were no more matches in the listing pages read (see max_pages).
       - On error: {"kind":"error", ...}
 
     Notes:

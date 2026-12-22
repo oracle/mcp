@@ -294,8 +294,7 @@ selected session-token profile that is unreadable or invalid fails with an
 actionable error; it does not silently fall back to API-key authentication.
 
 Principal, delegation, OKE, and Identity Domains modes use the canonical
-`OCI_MCP_*` variables documented by `oracle-mcp-common`. Every mode receives the
-server's derived additional user-agent suffix for MCP telemetry.
+`OCI_MCP_*` variables documented by `oracle-mcp-common`.
 
 | Authentication mode | Required configuration beyond `OCI_MCP_AUTH_TYPE` |
 | --- | --- |
@@ -319,6 +318,28 @@ create a caller-specific token-exchange signer using `OCI_REGION`. Signers and
 OCI SDK clients are not reused across HTTP callers.
 
 Ensure your configured principal has the necessary permissions (least privilege recommended).
+
+### OCI request attribution
+
+Every authentication mode adds the Cloud package version and tool name to the
+OCI SDK user agent. For example, Cloud 2.4.0 adds
+`oci-cloud-mcp/2.4.0 mcp-tool/invoke_oci_api`.
+
+If your launcher runs Cloud for one integration, set `OCI_MCP_INTEGRATION`
+to a stable lowercase kebab-case product name. Reuse the name across releases
+and deployments. For example, `OCI_MCP_INTEGRATION=codex-plugin` appends
+`mcp-integration/codex-plugin` to the user agent.
+Common accepts any name that fully matches `[a-z0-9][a-z0-9-]{0,63}` without
+registration. Unset, empty or malformed values omit the integration label.
+
+The setting applies to the whole process. Restart Cloud after changing it.
+Leave it unset if one process serves multiple integrations. Never include
+secrets, caller data, hostnames, tool arguments or unique installation IDs.
+
+Labels are self-reported. Treat requests without an integration label as
+unattributed. Older clients and unconfigured launchers can both omit it.
+Retries and pagination can produce several OCI requests per invocation.
+Discovery makes no service requests, and an invocation can fail before sending one.
 
 ## Security and privacy
 

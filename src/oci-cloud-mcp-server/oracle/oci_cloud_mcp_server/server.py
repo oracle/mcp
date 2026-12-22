@@ -20,7 +20,7 @@ from types import ModuleType
 from typing import Annotated, Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple, get_args, get_origin
 
 import oci
-from oracle_mcp_common import IDCSHttpAuth, build_auth_context, build_idcs_http_auth
+from oracle_mcp_common import IDCSHttpAuth, build_additional_user_agent, build_auth_context, build_idcs_http_auth
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_access_token
 from fastmcp.utilities.auth import parse_scopes
@@ -51,8 +51,12 @@ mcp = FastMCP(
     instructions=_SERVER_INSTRUCTIONS,
 )
 
-_user_agent_name = __project__.split("oracle.", 1)[1].split("-server", 1)[0]
-_ADDITIONAL_UA = f"{_user_agent_name}/{__version__}"
+_ADDITIONAL_UA = build_additional_user_agent(
+    __project__,
+    __version__,
+    tool_name="invoke_oci_api",
+    integration=os.getenv("OCI_MCP_INTEGRATION"),
+)
 _http_auth: IDCSHttpAuth | None = None
 known_paginated: set = {"get_rr_set"}
 _MODEL_SUFFIXES = ("_details", "_config", "_configuration", "_source_details")

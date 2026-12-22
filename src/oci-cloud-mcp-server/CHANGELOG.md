@@ -4,6 +4,7 @@
 
 ### Added
 
+- OCI SDK requests now include `mcp-tool/invoke_oci_api` in the user agent. Dedicated launchers can set `OCI_MCP_INTEGRATION` at startup to add an integration label.
 - `invoke_oci_api` forwards explicit calls to deprecated and retired SDK methods and includes advisory warnings in `result_meta.lifecycle` on results and errors when the SDK notice is recognized.
 - `invoke_oci_api` now returns available HTTP status, work request ID, Location and Retry-After values in `result_meta`, including status links for IoT raw commands.
 

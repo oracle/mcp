@@ -320,6 +320,32 @@ OCI SDK clients are not reused across HTTP callers.
 
 Ensure your configured principal has the necessary permissions (least privilege recommended).
 
+### Log file
+
+The server logs to `audit.log` in `~/.oci-cloud-mcp-server`, kept to 5 MB plus
+one rotated file. The directory is created with mode `0700`. Set
+`OCI_CLOUD_MCP_AUDIT_LOG_DIR` to an absolute path to use another directory; its
+parent must already exist.
+
+On Linux and macOS the log is used only when no other user can read or redirect
+it:
+
+- Every directory above the log directory must be owned by root or the user
+  running the server, and writable by no one else unless it is sticky, as
+  `/tmp` is. The path is resolved once at startup, so a symlink in it that
+  changes later does not move the log.
+- The log directory must be a real directory, not a symlink, owned by that user
+  and writable by no one else.
+- `audit.log` and `audit.log.1` must be regular files owned by that user, not
+  links. They are set to mode `0600` each time they are opened, including files
+  left by an earlier run.
+- On macOS, none of these may carry an ACL that grants access.
+
+The server keeps running when the log cannot be used. At startup it writes the
+reason to stderr once and discards later log records. If a write or a rotation
+fails while the server runs, it writes one notice to stderr, without the
+record, and stops logging to the file.
+
 ## Security and privacy
 
 All actions are performed with the permissions of the selected OCI principal or authenticated HTTP user. Follow best practices:

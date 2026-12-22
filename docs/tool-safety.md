@@ -14,6 +14,8 @@ Assess actual effects, reversibility, sensitivity, cost, blast radius and author
 
 Choose safeguards for the operation's real risk. Small local reversible actions need less ceremony than production data removal or privilege changes. Backend authorization remains necessary in every class.
 
+Before enabling a tool, use [MCP Server Deployment Best Practices](../DEPLOYMENT_BEST_PRACTICES.md) to check which callers can invoke it and whose credentials the downstream service sees.
+
 ## Server safeguards
 
 Validate caller identity/permissions and canonical target IDs before service calls. Limit wildcard/bulk scope and reject invalid or contradictory input. Preserve [Common HTTP caller isolation](../src/common/README.md#http-idcs-authentication) where applicable; tool visibility or a deployment access profile alone is not per-caller authorization.

@@ -1573,3 +1573,164 @@ async def test_update_backend_set_preserve_existing(mock_client):
         load_balancer_id="lb", name="bs", backends=None
     )
     assert out is not None
+
+
+def _ssl(**kwargs):
+    return oci.load_balancer.models.SSLConfiguration(
+        protocols=["TLSv1.2"],
+        cipher_suite_name="suite",
+        verify_depth=3,
+        verify_peer_certificate=False,
+        **kwargs,
+    )
+
+
+def _listener(**kwargs):
+    values = {
+        "name": "l1",
+        "default_backend_set_name": "bs",
+        "port": 443,
+        "protocol": "HTTP",
+        "hostname_names": ["host"],
+        "rule_set_names": ["rules"],
+        "routing_policy_name": "policy",
+        "ssl_configuration": _ssl(certificate_name="cert"),
+        "connection_configuration": oci.load_balancer.models.ConnectionConfiguration(
+            idle_timeout=60, backend_tcp_proxy_protocol_version=1
+        ),
+    }
+    return oci.load_balancer.models.Listener(**{**values, **kwargs})
+
+
+async def _update_listener(mock_client, current, **kwargs):
+    mock_client.get_load_balancer.return_value = MockResponse(
+        data=oci.load_balancer.models.LoadBalancer(listeners={"l1": current})
+    )
+    mock_client.update_listener.return_value = MockResponse(data={})
+    async with Client(server.mcp) as client:
+        await client.call_tool(
+            "update_load_balancer_listener",
+            {"load_balancer_id": "lb", "listener_name": "l1", **kwargs},
+        )
+    return mock_client.update_listener.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_update_listener_keeps_unspecified_settings(mock_client):
+    details = await _update_listener(mock_client, _listener(), idle_timeout=120)
+
+    assert details.connection_configuration.idle_timeout == 120
+    assert details.connection_configuration.backend_tcp_proxy_protocol_version == 1
+    assert details.default_backend_set_name == "bs"
+    assert (details.port, details.protocol) == (443, "HTTP")
+    assert details.hostname_names == ["host"]
+    assert details.rule_set_names == ["rules"]
+    assert details.routing_policy_name == "policy"
+    assert details.ssl_configuration.certificate_name == "cert"
+    assert details.ssl_configuration.verify_peer_certificate is False
+
+
+@pytest.mark.asyncio
+async def test_update_listener_replaces_only_given_settings(mock_client):
+    details = await _update_listener(
+        mock_client,
+        _listener(),
+        ssl_protocols=["TLSv1.3"],
+        rule_set_names=[],
+    )
+
+    assert details.ssl_configuration.protocols == ["TLSv1.3"]
+    assert details.ssl_configuration.certificate_name == "cert"
+    assert details.rule_set_names == []
+    assert details.routing_policy_name == "policy"
+
+
+@pytest.mark.asyncio
+async def test_update_listener_sends_no_empty_configurations(mock_client):
+    current = _listener(ssl_configuration=None, connection_configuration=None)
+    details = await _update_listener(mock_client, current, port=8080)
+
+    assert details.port == 8080
+    assert details.ssl_configuration is None
+    assert details.connection_configuration is None
+
+
+async def _update_backend_set(mock_client, current, **kwargs):
+    mock_client.get_backend_set.return_value = MockResponse(
+        data=oci.load_balancer.models.BackendSet(
+            name="bs",
+            policy="ROUND_ROBIN",
+            backends=[],
+            health_checker=oci.load_balancer.models.HealthChecker(
+                protocol="HTTP", interval_in_millis=10000
+            ),
+            **current,
+        )
+    )
+    mock_client.update_backend_set.return_value = MockResponse(data={})
+    async with Client(server.mcp) as client:
+        await client.call_tool(
+            "update_load_balancer_backend_set",
+            {"load_balancer_id": "lb", "name": "bs", **kwargs},
+        )
+    return mock_client.update_backend_set.call_args.args[0]
+
+
+def _lb_cookie():
+    return oci.load_balancer.models.LBCookieSessionPersistenceConfigurationDetails(
+        cookie_name="lb", path="/", is_secure=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_update_backend_set_keeps_unspecified_settings(mock_client):
+    details = await _update_backend_set(
+        mock_client,
+        {
+            "backend_max_connections": 300,
+            "ssl_configuration": _ssl(certificate_ids=["ocid1.cert"]),
+            "lb_cookie_session_persistence_configuration": _lb_cookie(),
+        },
+        health_checker_interval_in_millis=20000,
+    )
+
+    assert details.health_checker.interval_in_millis == 20000
+    assert details.backend_max_connections == 300
+    assert details.ssl_configuration.certificate_ids == ["ocid1.cert"]
+    assert details.ssl_configuration.verify_peer_certificate is False
+    cookie = details.lb_cookie_session_persistence_configuration
+    assert (cookie.cookie_name, cookie.path, cookie.is_secure) == ("lb", "/", True)
+    assert details.session_persistence_configuration is None
+
+
+@pytest.mark.asyncio
+async def test_update_backend_set_keeps_application_cookie(mock_client):
+    current = oci.load_balancer.models.SessionPersistenceConfigurationDetails(
+        cookie_name="app", disable_fallback=False
+    )
+    details = await _update_backend_set(
+        mock_client,
+        {"session_persistence_configuration": current},
+        session_persistence_disable_fallback=True,
+    )
+
+    cookie = details.session_persistence_configuration
+    assert (cookie.cookie_name, cookie.disable_fallback) == ("app", True)
+
+
+@pytest.mark.asyncio
+async def test_update_backend_set_does_not_mix_exclusive_settings(mock_client):
+    details = await _update_backend_set(
+        mock_client,
+        {
+            "ssl_configuration": _ssl(certificate_name="cert"),
+            "lb_cookie_session_persistence_configuration": _lb_cookie(),
+        },
+        ssl_certificate_ids=["ocid1.cert"],
+        session_persistence_cookie_name="app",
+    )
+
+    assert details.ssl_configuration.certificate_ids == ["ocid1.cert"]
+    assert details.ssl_configuration.certificate_name is None
+    assert details.session_persistence_configuration.cookie_name == "app"
+    assert details.lb_cookie_session_persistence_configuration is None

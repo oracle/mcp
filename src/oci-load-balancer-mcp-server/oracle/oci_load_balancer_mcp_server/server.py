@@ -133,6 +133,48 @@ def get_load_balancer_client():
     return oci.load_balancer.LoadBalancerClient(config, **_get_oci_client_kwargs(signer))
 
 
+_SSL_FIELDS = (
+    "protocols",
+    "cipher_suite_name",
+    "server_order_preference",
+    "certificate_name",
+    "certificate_ids",
+    "trusted_certificate_authority_ids",
+    "has_session_resumption",
+    "verify_peer_certificate",
+    "verify_depth",
+)
+
+
+def _merge_settings(current, exclusive=(), **values):
+    """Fill the settings the caller left out (None) from the current object.
+
+    The names in ``exclusive`` cannot be combined: if the caller sets one of them,
+    the others are not taken from the current object.
+    """
+    chosen = [name for name in exclusive if values.get(name) is not None]
+    return {
+        name: (
+            value
+            if value is not None or (chosen and name in exclusive)
+            else getattr(current, name, None)
+        )
+        for name, value in values.items()
+    }
+
+
+def _merge_ssl_configuration(current, **values):
+    """Build the SSL settings for an update, or None if there are none to send."""
+    values = {name: values.get(name) for name in _SSL_FIELDS}
+    if current is None and all(value is None for value in values.values()):
+        return None
+    return oci.load_balancer.models.SSLConfigurationDetails(
+        **_merge_settings(
+            current, exclusive=("certificate_name", "certificate_ids"), **values
+        )
+    )
+
+
 @mcp.tool(
     name="list_load_balancers",
     description=(
@@ -684,7 +726,10 @@ def get_load_balancer_listener(
 
 @mcp.tool(
     name="update_load_balancer_listener",
-    description="Updates a listener for a given load balancer",
+    description=(
+        "Updates a listener for a given load balancer. "
+        "Settings that are left out keep their current value."
+    ),
 )
 def update_load_balancer_listener(
     load_balancer_id: str = Field(..., description="The OCID of the load balancer"),
@@ -752,54 +797,45 @@ def update_load_balancer_listener(
     try:
         client = get_load_balancer_client()
 
-        ssl_cfg = None
-        if any(
-            x is not None
-            for x in [
-                ssl_protocols,
-                ssl_cipher_suite_name,
-                ssl_server_order_preference,
-                ssl_certificate_name,
-                ssl_has_session_resumption,
-                ssl_verify_peer_certificate,
-                ssl_verify_depth,
-            ]
-        ):
-            ssl_cfg = oci.load_balancer.models.SSLConfigurationDetails(
-                protocols=ssl_protocols,
-                cipher_suite_name=ssl_cipher_suite_name,
-                server_order_preference=ssl_server_order_preference,
-                certificate_name=ssl_certificate_name,
-                has_session_resumption=ssl_has_session_resumption,
-                verify_peer_certificate=ssl_verify_peer_certificate,
-                verify_depth=ssl_verify_depth,
-            )
+        # The update replaces the whole listener, so keep what the caller left out
+        load_balancer = client.get_load_balancer(load_balancer_id).data
+        listeners = getattr(load_balancer, "listeners", None) or {}
+        current = listeners.get(listener_name)
 
+        ssl_cfg = _merge_ssl_configuration(
+            getattr(current, "ssl_configuration", None),
+            protocols=ssl_protocols,
+            cipher_suite_name=ssl_cipher_suite_name,
+            server_order_preference=ssl_server_order_preference,
+            certificate_name=ssl_certificate_name,
+            has_session_resumption=ssl_has_session_resumption,
+            verify_peer_certificate=ssl_verify_peer_certificate,
+            verify_depth=ssl_verify_depth,
+        )
+
+        conn_values = _merge_settings(
+            getattr(current, "connection_configuration", None),
+            idle_timeout=idle_timeout,
+            backend_tcp_proxy_protocol_version=backend_tcp_proxy_protocol_version,
+            backend_tcp_proxy_protocol_options=backend_tcp_proxy_protocol_options,
+        )
         conn_cfg = None
-        if any(
-            x is not None
-            for x in [
-                idle_timeout,
-                backend_tcp_proxy_protocol_version,
-                backend_tcp_proxy_protocol_options,
-            ]
-        ):
-            conn_cfg = oci.load_balancer.models.ConnectionConfiguration(
-                idle_timeout=idle_timeout,
-                backend_tcp_proxy_protocol_version=backend_tcp_proxy_protocol_version,
-                backend_tcp_proxy_protocol_options=backend_tcp_proxy_protocol_options,
-            )
+        if any(value is not None for value in conn_values.values()):
+            conn_cfg = oci.load_balancer.models.ConnectionConfiguration(**conn_values)
 
         details = oci.load_balancer.models.UpdateListenerDetails(
-            default_backend_set_name=default_backend_set_name,
-            port=port,
-            protocol=protocol,
-            hostname_names=hostname_names,
-            path_route_set_name=path_route_set_name,
             ssl_configuration=ssl_cfg,
             connection_configuration=conn_cfg,
-            routing_policy_name=routing_policy_name,
-            rule_set_names=rule_set_names,
+            **_merge_settings(
+                current,
+                default_backend_set_name=default_backend_set_name,
+                port=port,
+                protocol=protocol,
+                hostname_names=hostname_names,
+                path_route_set_name=path_route_set_name,
+                routing_policy_name=routing_policy_name,
+                rule_set_names=rule_set_names,
+            ),
         )
 
         response: oci.response.Response = client.update_listener(
@@ -1128,7 +1164,10 @@ def create_load_balancer_backend_set(
 
 @mcp.tool(
     name="update_load_balancer_backend_set",
-    description="Updates a backend set on a load balancer",
+    description=(
+        "Updates a backend set on a load balancer. "
+        "Settings that are left out keep their current value."
+    ),
 )
 def update_load_balancer_backend_set(
     load_balancer_id: str = Field(..., description="The OCID of the load balancer"),
@@ -1336,80 +1375,68 @@ def update_load_balancer_backend_set(
             ),
         )
 
-        # SSL configuration
-        ssl_cfg = None
-        if any(
-            x is not None
-            for x in [
-                ssl_protocols,
-                ssl_cipher_suite_name,
-                ssl_server_order_preference,
-                ssl_certificate_name,
-                ssl_certificate_ids,
-                ssl_trusted_certificate_authority_ids,
-                ssl_has_session_resumption,
-                ssl_verify_peer_certificate,
-                ssl_verify_depth,
-            ]
-        ):
-            ssl_cfg = oci.load_balancer.models.SSLConfigurationDetails(
-                protocols=ssl_protocols,
-                cipher_suite_name=ssl_cipher_suite_name,
-                server_order_preference=ssl_server_order_preference,
-                certificate_name=ssl_certificate_name,
-                certificate_ids=ssl_certificate_ids,
-                trusted_certificate_authority_ids=ssl_trusted_certificate_authority_ids,
-                has_session_resumption=ssl_has_session_resumption,
-                verify_peer_certificate=ssl_verify_peer_certificate,
-                verify_depth=ssl_verify_depth,
-            )
+        # SSL configuration (preserve existing where not provided)
+        ssl_cfg = _merge_ssl_configuration(
+            getattr(current_bs, "ssl_configuration", None),
+            protocols=ssl_protocols,
+            cipher_suite_name=ssl_cipher_suite_name,
+            server_order_preference=ssl_server_order_preference,
+            certificate_name=ssl_certificate_name,
+            certificate_ids=ssl_certificate_ids,
+            trusted_certificate_authority_ids=ssl_trusted_certificate_authority_ids,
+            has_session_resumption=ssl_has_session_resumption,
+            verify_peer_certificate=ssl_verify_peer_certificate,
+            verify_depth=ssl_verify_depth,
+        )
 
-        # Session persistence
+        # A backend set has application cookie or load balancer cookie stickiness,
+        # not both: if the caller sets one kind, the other is not kept.
+        app_cookie = {
+            "cookie_name": session_persistence_cookie_name,
+            "disable_fallback": session_persistence_disable_fallback,
+        }
+        lb_cookie = {
+            "cookie_name": lb_cookie_cookie_name,
+            "disable_fallback": lb_cookie_disable_fallback,
+            "domain": lb_cookie_domain,
+            "path": lb_cookie_path,
+            "max_age_in_seconds": lb_cookie_max_age_in_seconds,
+            "is_secure": lb_cookie_is_secure,
+            "is_http_only": lb_cookie_is_http_only,
+        }
+        sets_app_cookie = any(value is not None for value in app_cookie.values())
+        sets_lb_cookie = any(value is not None for value in lb_cookie.values())
+
         session_persistence = None
-        if any(
-            x is not None
-            for x in [
-                session_persistence_cookie_name,
-                session_persistence_disable_fallback,
-            ]
-        ):
+        current_app_cookie = getattr(
+            current_bs, "session_persistence_configuration", None
+        )
+        if sets_app_cookie or (current_app_cookie and not sets_lb_cookie):
             session_persistence = (
                 oci.load_balancer.models.SessionPersistenceConfigurationDetails(
-                    cookie_name=session_persistence_cookie_name,
-                    disable_fallback=session_persistence_disable_fallback,
+                    **_merge_settings(current_app_cookie, **app_cookie)
                 )
             )
 
-        # LB cookie persistence
         lb_cookie_persistence = None
-        if any(
-            x is not None
-            for x in [
-                lb_cookie_cookie_name,
-                lb_cookie_disable_fallback,
-                lb_cookie_domain,
-                lb_cookie_path,
-                lb_cookie_max_age_in_seconds,
-                lb_cookie_is_secure,
-                lb_cookie_is_http_only,
-            ]
-        ):
+        current_lb_cookie = getattr(
+            current_bs, "lb_cookie_session_persistence_configuration", None
+        )
+        if sets_lb_cookie or (current_lb_cookie and not sets_app_cookie):
             lb_cookie_persistence = (
                 oci.load_balancer.models.LBCookieSessionPersistenceConfigurationDetails(
-                    cookie_name=lb_cookie_cookie_name,
-                    disable_fallback=lb_cookie_disable_fallback,
-                    domain=lb_cookie_domain,
-                    path=lb_cookie_path,
-                    max_age_in_seconds=lb_cookie_max_age_in_seconds,
-                    is_secure=lb_cookie_is_secure,
-                    is_http_only=lb_cookie_is_http_only,
+                    **_merge_settings(current_lb_cookie, **lb_cookie)
                 )
             )
 
         details = oci.load_balancer.models.UpdateBackendSetDetails(
             policy=effective_policy,
             backends=backend_details,
-            backend_max_connections=backend_max_connections,
+            backend_max_connections=(
+                backend_max_connections
+                if backend_max_connections is not None
+                else getattr(current_bs, "backend_max_connections", None)
+            ),
             health_checker=health_checker,
             ssl_configuration=ssl_cfg,
             session_persistence_configuration=session_persistence,

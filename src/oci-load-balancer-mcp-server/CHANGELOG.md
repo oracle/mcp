@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `update_load_balancer_backend_set` and `update_load_balancer_listener` keep the settings that the caller leaves out, such as SSL, cookie stickiness, connection limits, hostnames, rule sets and routing policy, instead of removing them.
+
 ## 1.1.0
 
 ### Changed
